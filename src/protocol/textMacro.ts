@@ -1,8 +1,8 @@
 /**
  * Text → macro events (US keyboard layout). Consecutive shifted characters share one Shift hold to save
- * bytes in the 128-byte macro slot.
+ * bytes in both the 128-byte slot format and the 4096-byte layout-B store.
  */
-import { macroBytes, MACRO_SLOT, type MacroEvent } from './macro';
+import { macroBytes, MACRO_SLOT, STORE_BYTES, type MacroEvent, type MacroFormat } from './macro';
 
 const LSHIFT = 0xe1;
 
@@ -48,10 +48,13 @@ export interface TextMacroResult {
   events: MacroEvent[];
   unsupported: string[];
   bytes: number;
+  limit: number;
   fits: boolean;
 }
 
-export function textToEvents(text: string, delay = 5): TextMacroResult {
+const STORE_NAME_OVERHEAD = 5 + 2 * 16; // directory entry + header + max 16 UTF-16LE chars
+
+export function textToEvents(text: string, delay = 5, format: MacroFormat = 'slots', maxBytes?: number): TextMacroResult {
   const d = Math.max(3, Math.round(delay));
   const events: MacroEvent[] = [];
   const unsupported = new Set<string>();
@@ -70,17 +73,18 @@ export function textToEvents(text: string, delay = 5): TextMacroResult {
     events.push({ usage, down: true, delay: d }, { usage, down: false, delay: d });
   }
   if (shift) events.push({ usage: LSHIFT, down: false, delay: d });
-  const bytes = macroBytes(events);
-  return { events, unsupported: [...unsupported], bytes, fits: bytes <= MACRO_SLOT };
+  const bytes = format === 'store' ? STORE_NAME_OVERHEAD + 4 * events.length : macroBytes(events);
+  const limit = maxBytes ?? (format === 'store' ? STORE_BYTES : MACRO_SLOT);
+  return { events, unsupported: [...unsupported], bytes, limit, fits: bytes <= limit };
 }
 
-/** Split text into the fewest chunks whose macros each fit in one 128-byte slot. */
-export function splitText(text: string, delay = 5): string[] {
+/** Split text into the fewest chunks whose macros each fit in the target format capacity. */
+export function splitText(text: string, delay = 5, format: MacroFormat = 'slots', maxBytes?: number): string[] {
   const chars = [...text.replace(/\r\n?/g, '\n')].filter(isTypeable);
   const out: string[] = [];
   let cur = '';
   for (const ch of chars) {
-    if (textToEvents(cur + ch, delay).fits) cur += ch;
+    if (textToEvents(cur + ch, delay, format, maxBytes).fits) cur += ch;
     else {
       if (cur) out.push(cur);
       cur = ch;

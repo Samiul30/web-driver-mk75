@@ -17,6 +17,7 @@ import {
 } from '../protocol/keycodes';
 import { vkToHid } from '../protocol/vk';
 import { LAYOUTS, layoutActions, type LayoutTweaks } from '../protocol/layouts';
+import type { MacroAssignment } from '../protocol/macro';
 import { Keyboard } from './Keyboard';
 import { REPEAT_LABELS, STORE_REPEAT_LABELS } from './MacrosTab';
 import { useGameModeStatus } from './gameModeStore';
@@ -80,8 +81,8 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   const gm = useGameModeStatus(api);
   const [macroSel, setMacroSel] = useState('');
   const [macroMode, setMacroMode] = useState<number>(1);
-  // Assignments as they were when the tab opened or last saved/switched, so "Revert all" can restore them too.
-  const [savedAssignments, setSavedAssignments] = useState(() => macroStore.get().assignments);
+  // Draft macro assignments: never mutate macroStore until Save to keyboard succeeds (feature 05).
+  const [draftAssignments, setDraftAssignments] = useState<Record<number, MacroAssignment>>(() => ({ ...macroStore.get().assignments }));
   const [profileName, setProfileName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -93,12 +94,25 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   const [fnBase, setFnBase] = useState<Uint8Array | null>(null);
   const base = layer === 1 ? fnBase : (snap?.matrix ?? null);
 
-  useEffect(() => setMatrix(base), [base]);
+  useEffect(() => {
+    setMatrix(base);
+    if (layer === 0) setDraftAssignments({ ...macroStore.get().assignments });
+  }, [base, layer]);
+
+  const draftMacroState = useMemo(() => ({ macros: macros.macros, assignments: draftAssignments }), [macros.macros, draftAssignments]);
 
   const changed = useMemo(() => {
     if (!base || !matrix) return new Set<number>();
-    return new Set(MK75_KEYS.filter((k) => getKeyCode(base, k.index) !== getKeyCode(matrix, k.index)).map((k) => k.index));
-  }, [base, matrix]);
+    const set = new Set(MK75_KEYS.filter((k) => getKeyCode(base, k.index) !== getKeyCode(matrix, k.index)).map((k) => k.index));
+    if (layer === 0) {
+      for (const k of MK75_KEYS) {
+        const a = draftAssignments[k.index];
+        const b = macros.assignments[k.index];
+        if (a?.macroId !== b?.macroId || a?.mode !== b?.mode) set.add(k.index);
+      }
+    }
+    return set;
+  }, [base, matrix, layer, draftAssignments, macros.assignments]);
 
   const assignRef = useRef<(a: KeyAction) => void>(() => {});
 
@@ -138,22 +152,28 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   const isFn = index === FN_INDEX || (index !== undefined && isLocked(getKeyCode(matrix, index)));
 
   function assign(a: KeyAction) {
-    if (index === undefined || isFn || !matrix) return;
+    if (index === undefined || isFn || !matrix || !dev || !snap) return;
     const m = setKeyCode(matrix, index, encodeAction(a));
     if (layer === 1) return setMatrix(m); // macro assignments belong to the base layer
-    if (macros.assignments[index]) macroStore.assign(index, null);
-    setMatrix(withMacroCodes(m).matrix);
+    let nextDraft = draftAssignments;
+    if (draftAssignments[index]) {
+      nextDraft = { ...draftAssignments };
+      delete nextDraft[index];
+      setDraftAssignments(nextDraft);
+    }
+    setMatrix(withMacroCodes(m, dev.caps.macros, snap.matrix, { macros: macros.macros, assignments: nextDraft }).matrix);
   }
   assignRef.current = assign;
 
   function assignMacro() {
-    if (index === undefined || isFn || !matrix || !macroSel) return;
-    macroStore.assign(index, { macroId: macroSel, mode: macroMode as 1 | 2 | 4 });
-    setMatrix(withMacroCodes(matrix).matrix);
+    if (index === undefined || isFn || !matrix || !dev || !snap || !macroSel) return;
+    const nextDraft: Record<number, MacroAssignment> = { ...draftAssignments, [index]: { macroId: macroSel, mode: macroMode as 1 | 2 | 4 } };
+    setDraftAssignments(nextDraft);
+    setMatrix(withMacroCodes(matrix, dev.caps.macros, snap.matrix, { macros: macros.macros, assignments: nextDraft }).matrix);
   }
 
   const macroName = (keyIndex: number) => {
-    const a = macros.assignments[keyIndex];
+    const a = draftAssignments[keyIndex];
     return a ? macros.macros.find((m) => m.id === a.macroId)?.name : undefined;
   };
   const describe = (keyIndex: number) => {
@@ -162,7 +182,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
     return describeAction(a);
   };
   const foreignMacros =
-    layer === 1 ? [] : MK75_KEYS.filter((k) => decodeAction(getKeyCode(matrix, k.index)).kind === 'macro' && !macros.assignments[k.index]);
+    layer === 1 ? [] : MK75_KEYS.filter((k) => decodeAction(getKeyCode(matrix, k.index)).kind === 'macro' && !draftAssignments[k.index]);
 
   const save = () =>
     layer === 1
@@ -172,8 +192,8 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
           api.push({ dir: 'info', text: `Fn layer saved (${changed.size} key${changed.size > 1 ? 's' : ''})` });
         })
       : api.run('Saving key mapping', async () => {
-          await saveKeysAndMacros(api, matrix);
-          setSavedAssignments(macroStore.get().assignments);
+          await saveKeysAndMacros(api, matrix, draftAssignments);
+          setDraftAssignments({ ...macroStore.get().assignments });
         });
 
   const profileDiffers = (p: KeymapProfile): boolean => {
@@ -191,7 +211,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
 
   const saveNewProfile = () => {
     const n = profileName.trim() || `Keymap ${keymapProfiles.length + 1}`;
-    const p = captureKeymapProfile(n, currentBaseMatrix, undefined, undefined, currentFnLayer, macros);
+    const p = captureKeymapProfile(n, currentBaseMatrix, undefined, undefined, currentFnLayer, draftMacroState);
     keymapProfileStore.upsert(p);
     if (!profileDiffers(p)) keymapProfileStore.setActive(p.id);
     setProfileName('');
@@ -199,7 +219,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   };
 
   const updateProfile = (p: KeymapProfile) => {
-    const updated = captureKeymapProfile(p.name, currentBaseMatrix, p.id, p.created, currentFnLayer ?? (p.fnLayer ? fromHex(p.fnLayer) : null), macros);
+    const updated = captureKeymapProfile(p.name, currentBaseMatrix, p.id, p.created, currentFnLayer ?? (p.fnLayer ? fromHex(p.fnLayer) : null), draftMacroState);
     keymapProfileStore.upsert(updated);
     if (!profileDiffers(updated)) keymapProfileStore.setActive(updated.id);
     api.push({ dir: 'info', text: `Updated keymap profile "${p.name}"` });
@@ -213,7 +233,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
       const res = await applyKeymapProfile(dev, snap, p, (s) => api.push({ dir: 'info', text: `${p.name}: ${s}…` }));
       api.setSnap(res.snap);
       if (res.fnLayer) setFnBase(res.fnLayer);
-      setSavedAssignments(macroStore.get().assignments);
+      setDraftAssignments({ ...macroStore.get().assignments });
       keymapProfileStore.setActive(p.id);
       if (layer === 0) setMatrix(res.snap.matrix);
       else setMatrix(res.fnLayer ?? fnBase);
@@ -267,10 +287,19 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   function previewLayout(id = layoutId, t = tweaks) {
     if (!matrix) return;
     let m = matrix;
+    let nextDraft = draftAssignments;
+    let draftTouched = false;
     for (const [idx, action] of layoutActions(id, t)) {
-      if (macros.assignments[idx]) macroStore.assign(idx, null);
+      if (nextDraft[idx]) {
+        if (!draftTouched) {
+          nextDraft = { ...nextDraft };
+          draftTouched = true;
+        }
+        delete nextDraft[idx];
+      }
       m = setKeyCode(m, idx, encodeAction(action));
     }
+    if (draftTouched) setDraftAssignments(nextDraft);
     setMatrix(m);
   }
 
@@ -470,7 +499,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
           <button
             disabled={!changed.size}
             onClick={() => {
-              if (layer === 0) macroStore.replaceAll({ ...macroStore.get(), assignments: savedAssignments });
+              if (layer === 0) setDraftAssignments({ ...macros.assignments });
               setMatrix(base);
             }}
           >
@@ -586,7 +615,20 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
                 >
                   Reset to default
                 </button>
-                <button onClick={() => base && setMatrix(setKeyCode(matrix, index, getKeyCode(base, index)))}>Undo this key</button>
+                <button
+                  onClick={() => {
+                    if (!base) return;
+                    if (layer === 0) {
+                      const nextDraft = { ...draftAssignments };
+                      if (macros.assignments[index]) nextDraft[index] = macros.assignments[index];
+                      else delete nextDraft[index];
+                      setDraftAssignments(nextDraft);
+                    }
+                    setMatrix(setKeyCode(matrix, index, getKeyCode(base, index)));
+                  }}
+                >
+                  Undo this key
+                </button>
               </div>
             </div>
           )}

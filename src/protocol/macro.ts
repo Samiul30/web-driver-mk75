@@ -94,9 +94,83 @@ const STORE_NAME_CHARS = 16; // the keyboard skips the name; keep it short to sa
 const STORE_MOUSE_MASK: Record<number, number> = { [MOUSE_USAGE.left]: 1, [MOUSE_USAGE.middle]: 4, [MOUSE_USAGE.right]: 2 };
 
 export const STORE_BYTES = STORE_BLOCK * STORE_BLOCKS;
+/** Bytes one macro takes in the layout-B store (4 B dir + 1 B nameLen + 2*name + 4*events). */
+export const macroEntryStoreBytes = (m: Pick<Macro, 'name' | 'events'>) =>
+  5 + 2 * Math.min(m.name.length, STORE_NAME_CHARS) + 4 * m.events.filter((e) => isEncodable(e.usage)).length;
 /** Bytes these macros take in the layout-B store (directory entry + name + 4-byte events). */
-export const macroStoreBytes = (macros: Macro[]) =>
-  macros.reduce((n, m) => n + 5 + 2 * Math.min(m.name.length, STORE_NAME_CHARS) + 4 * m.events.filter((e) => isEncodable(e.usage)).length, 0);
+export const macroStoreBytes = (macros: Macro[]) => macros.reduce((n, m) => n + macroEntryStoreBytes(m), 0);
+
+/** Move an event from index `from` to index `to`. */
+export function moveEvent(events: MacroEvent[], from: number, to: number): MacroEvent[] {
+  if (from < 0 || from >= events.length || to < 0 || to >= events.length || from === to) return events;
+  const next = [...events];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+/** Insert one or more events at index `at` (clamped to 0..events.length). */
+export function insertEvents(events: MacroEvent[], at: number, added: MacroEvent[]): MacroEvent[] {
+  const pos = Math.max(0, Math.min(events.length, at));
+  return [...events.slice(0, pos), ...added, ...events.slice(pos)];
+}
+
+/** Set every event's delay to `ms` (clamped to firmware minimum 3 ms). */
+export function setAllDelays(events: MacroEvent[], ms: number): MacroEvent[] {
+  const d = Math.max(3, Math.min(6553500, Math.round(ms)));
+  return events.map((e) => ({ ...e, delay: d }));
+}
+
+/** Scale every event's delay by `factor` (clamped to firmware minimum 3 ms). */
+export function scaleDelays(events: MacroEvent[], factor: number): MacroEvent[] {
+  return events.map((e) => ({ ...e, delay: Math.max(3, Math.min(6553500, Math.round(e.delay * factor))) }));
+}
+
+/** Indices of events whose key/button down/up is unbalanced (down without matching up, or up without prior down). */
+export function unmatchedEventIndices(events: MacroEvent[]): Set<number> {
+  const open = new Map<number, number[]>();
+  const bad = new Set<number>();
+  events.forEach((ev, i) => {
+    const stack = open.get(ev.usage) ?? [];
+    if (ev.down) {
+      stack.push(i);
+      open.set(ev.usage, stack);
+    } else if (stack.length > 0) {
+      stack.pop();
+    } else {
+      bad.add(i);
+    }
+  });
+  for (const stack of open.values()) for (const idx of stack) bad.add(idx);
+  return bad;
+}
+
+/** Parse and validate imported macro JSON (single macro or `{ macros: Macro[] }` library). */
+export function parseImportedMacros(text: string): Macro[] {
+  const raw = JSON.parse(text) as unknown;
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { macros?: unknown }).macros)
+      ? (raw as { macros: unknown[] }).macros
+      : raw && typeof raw === 'object' && Array.isArray((raw as { events?: unknown }).events)
+        ? [raw]
+        : null;
+  if (!list || list.length === 0) throw new Error('Not a valid MK75 macro file');
+  return list.map((item, i) => {
+    const o = item as Partial<Macro>;
+    if (!o || typeof o !== 'object' || typeof o.name !== 'string' || !o.name.trim() || !Array.isArray(o.events)) {
+      throw new Error(`Macro #${i + 1} is malformed`);
+    }
+    const events: MacroEvent[] = o.events.map((ev, j) => {
+      const e = ev as Partial<MacroEvent>;
+      if (!e || typeof e !== 'object' || !Number.isInteger(e.usage) || !isEncodable(e.usage!) || typeof e.down !== 'boolean' || typeof e.delay !== 'number' || !Number.isFinite(e.delay)) {
+        throw new Error(`Macro "${o.name}": event #${j + 1} is invalid`);
+      }
+      return { usage: e.usage!, down: e.down, delay: Math.max(3, Math.round(e.delay)) };
+    });
+    return { id: typeof o.id === 'string' && o.id ? o.id : `imp-${i + 1}`, name: o.name.trim(), events };
+  });
+}
 
 /** Encode macros (id = position + 1) into a layout-B macro store, unpadded. */
 export function encodeMacroStore(macros: Macro[]): Uint8Array {
