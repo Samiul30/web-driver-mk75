@@ -14,7 +14,6 @@ Table columns: # · Feature · Group · Priority · Effort · Needs hardware?. E
 
 | # | Feature | Group | Priority | Effort | Needs hardware? |
 |---|---|---|---|---|---|
-| [03](03-complete-backups-and-profiles.md) | Complete backups & profiles: include Fn layer, debounce/knob settings, and per-key colours | Keyboard / Profiles | P1 | M | Verify only |
 | [04](04-readback-perkey-and-macros.md) | Read back per-key colours (`0x86`/`0x42`) and macro store (`0x85`/`0x43`) on Layout B boards | Protocol / Layout B | P1 | M | Yes |
 | [05](05-macro-editor-and-store-limits.md) | Macro editor upgrades (insert, reorder, bulk delays, duplicate, import/export), accurate Layout B store limits, draft keymap assignments | Keys / Macros | P1 | M | Verify only |
 | [06](06-offline-workspace-and-unsaved-guard.md) | Offline workspace for browser-stored tabs and unsaved-changes guard across tabs | App / UX | P1 | S | No |

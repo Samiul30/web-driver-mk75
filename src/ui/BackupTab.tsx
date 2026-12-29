@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { SideLights } from '../protocol/device';
+import type { KeyboardSettings, SideLights } from '../protocol/device';
 import { buildBackup, parseBackup, restoreBackup, type BackupFile } from './backup';
 import { useDeviceLog, type DeviceApi } from './useDevice';
 
@@ -15,7 +15,7 @@ export function BackupTab({ api }: { api: DeviceApi }) {
 
   const exportBackup = () =>
     api.run('Preparing backup', async () => {
-      // The side lights aren't in the snapshot; read them now. A failed read shouldn't stop the backup.
+      // Optional layout-B blocks aren't in the snapshot; read each safely so one failed read never aborts the backup.
       let side: SideLights | undefined;
       if (dev.readSideLights) {
         try {
@@ -24,7 +24,23 @@ export function BackupTab({ api }: { api: DeviceApi }) {
           api.push({ dir: 'error', text: `Backup saved without the side lights: ${e instanceof Error ? e.message : String(e)}` });
         }
       }
-      const b = buildBackup(snap, side);
+      let fnLayer: Uint8Array | undefined;
+      if (dev.readFnLayer) {
+        try {
+          fnLayer = await dev.readFnLayer();
+        } catch (e) {
+          api.push({ dir: 'error', text: `Backup saved without the Fn layer: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      }
+      let settings: KeyboardSettings | undefined;
+      if (dev.readSettings) {
+        try {
+          settings = await dev.readSettings();
+        } catch (e) {
+          api.push({ dir: 'error', text: `Backup saved without debounce/knob settings: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      }
+      const b = buildBackup(snap, side, { fnLayer, settings });
       const url = URL.createObjectURL(new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }));
       const a = document.createElement('a');
       a.href = url;
@@ -61,8 +77,8 @@ export function BackupTab({ api }: { api: DeviceApi }) {
           <h2>Backup &amp; restore</h2>
         </header>
         <p className="muted">
-          Save the keyboard's lighting profile, key matrix, colour palette and side lights, plus your macros and saved profiles, before
-          experimenting. Per-key Self-define colours aren't included, because they can't be read back from the keyboard.
+          Save the keyboard's lighting profile, key matrix, Fn layer, colour palette, side lights and debounce/knob settings, plus your
+          per-key colours, macros, profiles and browser settings before experimenting.
         </p>
         <div className="actions">
           <button className="primary" onClick={exportBackup} disabled={!!api.busy}>
@@ -74,7 +90,17 @@ export function BackupTab({ api }: { api: DeviceApi }) {
         {pending && (
           <div className="confirm">
             <p>
-              Restore backup from <b>{new Date(pending.created).toLocaleString()}</b>? This overwrites lighting, palette and key mapping{pending.sideLights ? ', and the side lights' : ''}.
+              Restore backup from <b>{new Date(pending.created).toLocaleString()}</b>? This overwrites lighting, palette, key mapping
+              {[
+                pending.fnLayer && 'Fn layer',
+                pending.perKey && Object.keys(pending.perKey).length > 0 && 'per-key colours',
+                pending.sideLights && 'side lights',
+                pending.settings && 'debounce/knob settings',
+              ]
+                .filter(Boolean)
+                .map((x) => `, ${x}`)
+                .join('')}
+              .
             </p>
             <div className="actions">
               <button className="danger" onClick={restore} disabled={!!api.busy}>

@@ -2,9 +2,10 @@
  * Backup file: the keyboard's blocks (lighting profile, key matrix, palette, side lights on layout B boards) plus the
  * browser-only data (macros, saved profiles, custom effects). Restore follows the vendor write order.
  */
-import type { Mk75Device, SideLights } from '../protocol/device';
+import type { KeyboardSettings, Mk75Device, SideLights } from '../protocol/device';
+import { buildLedMatrix, CUSTOM_MODE_INDEX, parseProfile, type RGB } from '../protocol/lighting';
 import { PAGE_LEN, PROFILE_LEN } from '../protocol/mk75';
-import { writeSideLightsIfChanged } from './applyProfile';
+import { writeFnLayerIfChanged, writeSettingsIfChanged, writeSideLightsIfChanged } from './applyProfile';
 import { parseBatteryLog, serializeLog } from '../protocol/batteryStats';
 import { parseEcoSettings, type EcoSettings } from '../protocol/eco';
 import { parseSettings, type GameModeSettings } from '../protocol/gameMode';
@@ -15,7 +16,8 @@ import { gameModeStore } from './gameModeStore';
 import { liveStore } from './liveStore';
 import { keymapProfileStore, validateKeymapProfile, type KeymapProfile } from './keymapProfileStore';
 import { isMacroState, macroStore } from './macroStore';
-import { parseSideLights, profileStore, validateProfile, type Profile } from './profileStore';
+import { loadPerKey, perKeyMap, savePerKey } from './perKeyStore';
+import { parseKeyboardSettings, parsePerKeyRecord, parseSideLights, profileStore, validateProfile, type Profile } from './profileStore';
 import { withMacroCodes } from './saveKeys';
 import type { DeviceSnapshot } from './useDevice';
 
@@ -31,6 +33,12 @@ export interface BackupFile {
   rgbTable: string;
   /** Side light bars (layout B boards only; older backups and other boards don't have it). */
   sideLights?: Partial<SideLights>;
+  /** Fn layer (keymap layer 1, 1024-byte wired view) on layout B boards. */
+  fnLayer?: string;
+  /** Keyboard settings (debounce level & knob mode) on layout B boards. */
+  settings?: Partial<KeyboardSettings>;
+  /** Per-key Self-define colours saved in the browser (or read back on supported boards). */
+  perKey?: Record<number, RGB>;
   /** Macro library + assignments (kept in the browser; the keyboard can't send them back). */
   macros?: ReturnType<typeof macroStore.get>;
   /** Saved profiles (browser only). */
@@ -50,7 +58,14 @@ export interface BackupFile {
   eco?: EcoSettings;
 }
 
-export function buildBackup(snap: DeviceSnapshot, sideLights?: SideLights): BackupFile {
+export interface BackupExtras {
+  fnLayer?: Uint8Array;
+  settings?: Partial<KeyboardSettings>;
+  perKey?: Record<number, RGB>;
+}
+
+export function buildBackup(snap: DeviceSnapshot, sideLights?: SideLights, extras: BackupExtras = {}): BackupFile {
+  const perKey = extras.perKey ?? loadPerKey();
   return {
     format: 'mk75-driver-backup',
     version: 1,
@@ -59,6 +74,9 @@ export function buildBackup(snap: DeviceSnapshot, sideLights?: SideLights): Back
     keyMatrix: toHex(snap.matrix),
     rgbTable: toHex(snap.rgbTable),
     ...(sideLights ? { sideLights: { ...sideLights } } : {}),
+    ...(extras.fnLayer ? { fnLayer: toHex(extras.fnLayer) } : {}),
+    ...(extras.settings ? { settings: { ...extras.settings } } : {}),
+    ...(Object.keys(perKey).length ? { perKey } : {}),
     macros: macroStore.get(),
     profiles: profileStore.get().profiles,
     keymapProfiles: keymapProfileStore.get().profiles,
@@ -91,6 +109,19 @@ export function parseBackup(text: string): BackupFile {
     if (!s) throw new Error('Backup side lights are damaged');
     b.sideLights = s;
   }
+  if (b.fnLayer !== undefined && (typeof b.fnLayer !== 'string' || fromHexStr(b.fnLayer).length !== PAGE_LEN)) {
+    throw new Error('Backup Fn layer is damaged');
+  }
+  if (b.settings !== undefined) {
+    const s = parseKeyboardSettings(b.settings);
+    if (!s) throw new Error('Backup keyboard settings are damaged');
+    b.settings = s;
+  }
+  if (b.perKey !== undefined) {
+    const pk = parsePerKeyRecord(b.perKey);
+    if (!pk) throw new Error('Backup per-key colours are damaged');
+    b.perKey = pk;
+  }
   if (b.gameMode !== undefined) {
     const g = parseSettings(b.gameMode);
     if (!g) throw new Error('Backup game mode settings are damaged');
@@ -114,6 +145,7 @@ export async function restoreBackup(dev: Mk75Device, snap: DeviceSnapshot, b: Ba
   await dev.checkKeyMatrix?.(matrix);
   const notes: string[] = [];
   if (b.macros) macroStore.replaceAll(b.macros);
+  if (b.perKey) savePerKey(b.perKey);
   if (b.effects?.length) effectStore.replaceAll(b.effects);
   if (b.profiles?.length) profileStore.replaceAll(b.profiles);
   if (b.keymapProfiles?.length) keymapProfileStore.replaceAll(b.keymapProfiles);
@@ -123,15 +155,25 @@ export async function restoreBackup(dev: Mk75Device, snap: DeviceSnapshot, b: Ba
   const history = parseBatteryLog(b.battery);
   if (history) batteryStore.mergeHistory(history);
   await dev.writeRgbTable(fromHexStr(b.rgbTable));
-  // Macro pages first (ids are re-planned deterministically in key order), then the matrix.
+  // Macro pages first (ids are re-planned deterministically in key order), then base key matrix and Fn layer.
   if (plan.pages.length) {
     await dev.writeMacroPages(plan.pages);
   }
   await dev.writeKeyMatrix(matrix);
+  if (b.fnLayer && (await writeFnLayerIfChanged(dev, fromHexStr(b.fnLayer))) === 'unsupported') {
+    notes.push('The Fn layer in the backup was skipped: this connection has no Fn-layer control.');
+  }
+  const profileBytes = fromHexStr(b.profile);
+  if (b.perKey && Object.keys(b.perKey).length && parseProfile(profileBytes).activeIndex === CUSTOM_MODE_INDEX) {
+    await dev.writeLedMatrix(buildLedMatrix(perKeyMap(b.perKey)));
+  }
   liveStore.stopSilently();
-  await dev.writeProfile(fromHexStr(b.profile));
+  await dev.writeProfile(profileBytes);
   if (b.sideLights && (await writeSideLightsIfChanged(dev, b.sideLights)) === 'unsupported') {
     notes.push('The side lights in the backup were skipped: this connection has no side-light control.');
+  }
+  if (b.settings && (await writeSettingsIfChanged(dev, b.settings)) === 'unsupported') {
+    notes.push('The debounce/knob settings in the backup were skipped: this connection has no settings control.');
   }
   return { snap: { profile: await dev.readProfile(), matrix: await dev.readKeyMatrix(), rgbTable: await dev.readRgbTable() }, notes };
 }

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { LED_MODES, parseProfile } from '../protocol/lighting';
 import { GALLERY } from '../presets/gallery';
 import { factoryKeyCode, presetFromBlocks, presetSummary } from '../protocol/preset';
-import { applyProfile, captureProfile, profileMatrix, readSideLightsFor } from './applyProfile';
+import { applyProfile, captureProfile, profileMatrix, readFnLayerFor, readSideLightsFor } from './applyProfile';
 import { presetStore, shareLink } from './presetStore';
 import { fromHex, profileStore, useProfiles, validateProfile, type Profile } from './profileStore';
 import type { DeviceApi } from './useDevice';
@@ -48,7 +48,9 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
   const saveNew = () =>
     api.run('Saving profile', async () => {
       const n = name.trim() || `Profile ${profiles.length + 1}`;
-      const p = captureProfile(n, snap, undefined, undefined, await readSideLightsFor(dev));
+      const side = await readSideLightsFor(dev).catch(() => undefined);
+      const fnLayer = await readFnLayerFor(dev).catch(() => undefined);
+      const p = captureProfile(n, snap, undefined, undefined, side, fnLayer);
       profileStore.upsert(p);
       profileStore.setActive(p.id);
       setName('');
@@ -83,7 +85,9 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
 
   const update = (p: Profile) =>
     api.run(`Updating "${p.name}"`, async () => {
-      profileStore.upsert(captureProfile(p.name, snap, p.id, p.created, await readSideLightsFor(dev)));
+      const side = await readSideLightsFor(dev).catch(() => undefined);
+      const fnLayer = await readFnLayerFor(dev).catch(() => undefined);
+      profileStore.upsert(captureProfile(p.name, snap, p.id, p.created, side, fnLayer));
       api.push({ dir: 'info', text: `Updated "${p.name}" from the keyboard` });
     });
 
@@ -150,6 +154,7 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
                   <span className="muted small">
                     {effect}
                     {Object.keys(p.perKey).length ? ' · per-key colours' : ''}
+                    {p.fnLayer ? ' · Fn layer' : ''}
                     {nMacros ? ` · ${nMacros} macro${nMacros > 1 ? 's' : ''}` : ''} ·{' '}
                     {ch.length ? `will change ${ch.join(', ')}` : 'matches the keyboard'}
                   </span>

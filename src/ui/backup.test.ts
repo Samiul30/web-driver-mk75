@@ -6,6 +6,9 @@ import { WirelessLink } from '../protocol/wireless/link';
 import { MockWirelessIO } from '../protocol/wireless/mockWireless';
 import { Mk75Wireless } from '../protocol/wireless/mk75Wireless';
 import { defaultSettings, GAME_KEYS, GAME_TEMPLATES, planGameModeOn } from '../protocol/gameMode';
+import { encodeAction, getKeyCode, setKeyCode } from '../protocol/keycodes';
+import { CUSTOM_MODE_INDEX, parseProfile, patchProfile } from '../protocol/lighting';
+import { loadPerKey, savePerKey } from './perKeyStore';
 import { buildBackup, parseBackup, restoreBackup, type BackupFile } from './backup';
 import { batteryStore } from './batteryStore';
 import { ecoStore } from './ecoStore';
@@ -248,5 +251,59 @@ describe('backup', () => {
     expect(ecoStore.settings()).toEqual(savedEco);
     macroStore.replaceAll({ macros: [], assignments: {} });
     ecoStore.restoreSettings(defaultEcoSettings());
+  });
+
+  it('saves and restores Fn layer, debounce/knob settings, and per-key colours on layout B (feature 03)', async () => {
+    macroStore.replaceAll({ macros: [], assignments: {} });
+    const { io, dev } = wireless();
+    // Set Self-define mode, custom Fn+F12 binding, debounce 4, knob 1, and per-key colours.
+    const baseSnap = await read(dev);
+    const st = parseProfile(baseSnap.profile);
+    st.activeIndex = CUSTOM_MODE_INDEX;
+    await dev.writeProfile(patchProfile(baseSnap.profile, st));
+    await dev.writeSettings({ debounce: 4, knob: 1 });
+    const fn0 = await dev.readFnLayer();
+    await dev.writeFnLayer(setKeyCode(fn0, 78, encodeAction({ kind: 'consumer', usage: 0xcd }))); // Fn+F12 = Play/Pause
+    savePerKey({ 0: [12, 34, 56], 21: [255, 0, 128] });
+
+    const snap = await read(dev);
+    const file = parseBackup(
+      JSON.stringify(buildBackup(snap, await dev.readSideLights(), { fnLayer: await dev.readFnLayer(), settings: await dev.readSettings() })),
+    );
+    expect(file.fnLayer).toHaveLength(2048);
+    expect(file.settings).toEqual({ debounce: 4, knob: 1 });
+    expect(file.perKey).toEqual({ 0: [12, 34, 56], 21: [255, 0, 128] });
+
+    // Mutate everything on the keyboard and browser, then restore.
+    await dev.writeSettings({ debounce: 1, knob: 0 });
+    await dev.writeFnLayer(setKeyCode(await dev.readFnLayer(), 78, encodeAction({ kind: 'consumer', usage: 0xe9 })));
+    io.colors.fill(0);
+    savePerKey({});
+
+    const res = await restoreBackup(dev, await read(dev), file);
+    expect(res.notes).toEqual([]);
+    expect(await dev.readSettings()).toEqual({ debounce: 4, knob: 1 });
+    expect(getKeyCode(await dev.readFnLayer(), 78)).toBe(0xcd000004);
+    expect(new DataView(io.layers[1].buffer).getUint32(8 * 4, true)).toBe(0x16000007); // protected 07 cell untouched
+    expect(loadPerKey()).toEqual({ 0: [12, 34, 56], 21: [255, 0, 128] });
+    expect([io.colors[0], io.colors[126], io.colors[252]]).toEqual([12, 34, 56]);
+    savePerKey({});
+  });
+
+  it('emits skip notes for Fn layer and settings on classic Mk75, and rejects damaged new fields', async () => {
+    const dev = new Mk75(new MockMk75(0), { readDelayMs: 0, writeDelayMs: 0 });
+    const snap = await read(dev);
+    const file = parseBackup(
+      JSON.stringify(buildBackup(snap, undefined, { fnLayer: new Uint8Array(1024), settings: { debounce: 3, knob: 1 }, perKey: { 0: [1, 2, 3] } })),
+    );
+    const res = await restoreBackup(dev, snap, file);
+    expect(res.notes.some((n) => /Fn layer/.test(n))).toBe(true);
+    expect(res.notes.some((n) => /debounce\/knob/.test(n))).toBe(true);
+
+    const base = buildBackup(snap);
+    expect(() => parseBackup(JSON.stringify({ ...base, fnLayer: '00' }))).toThrow(/Fn layer/);
+    expect(() => parseBackup(JSON.stringify({ ...base, settings: { debounce: 9 } }))).toThrow(/keyboard settings/);
+    expect(() => parseBackup(JSON.stringify({ ...base, perKey: { 0: [300, 0, 0] } }))).toThrow(/per-key/);
+    savePerKey({});
   });
 });

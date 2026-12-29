@@ -8,7 +8,7 @@ import { Mk75 } from '../protocol/mk75';
 import { WirelessLink } from '../protocol/wireless/link';
 import { MockWirelessIO } from '../protocol/wireless/mockWireless';
 import { Mk75Wireless } from '../protocol/wireless/mk75Wireless';
-import { applyProfile, captureProfile, readSideLightsFor } from './applyProfile';
+import { applyProfile, captureProfile, readFnLayerFor, readSideLightsFor } from './applyProfile';
 import { macroStore } from './macroStore';
 import { loadPerKey, savePerKey } from './perKeyStore';
 import { validateProfile } from './profileStore';
@@ -213,5 +213,32 @@ describe('profiles', () => {
     expect(loadPerKey()).toEqual(savedPerKey);
     macroStore.replaceAll({ macros: [], assignments: {} });
     savePerKey({});
+  });
+
+  it('captures and applies Fn layer on layout B, skipping when unchanged or unsupported (feature 03)', async () => {
+    macroStore.replaceAll({ macros: [], assignments: {} });
+    const io = new MockWirelessIO(0);
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x13, undefined, fastWireless), '3632', undefined, 0);
+    const snap = await read(dev);
+    const fn0 = await readFnLayerFor(dev);
+    expect(fn0).toBeDefined();
+    const p = captureProfile('WithFn', snap, undefined, undefined, await readSideLightsFor(dev), fn0);
+    expect(p.fnLayer).toHaveLength(2048);
+
+    // Unchanged Fn layer is skipped.
+    expect((await applyProfile(dev, snap, p)).wrote).toEqual([]);
+
+    // Change Fn+F12 on the keyboard, then apply the profile to restore it.
+    await dev.writeFnLayer(setKeyCode(fn0!, 78, encodeAction({ kind: 'consumer', usage: 0xcd })));
+    const res = await applyProfile(dev, snap, p);
+    expect(res.wrote).toEqual(['Fn layer']);
+    expect(getKeyCode(await dev.readFnLayer(), 78)).toBe(0xe9000004);
+
+    // Classic Mk75 skips Fn layer with a clear note.
+    const classic = new Mk75(new MockMk75(0), { readDelayMs: 0, writeDelayMs: 0 });
+    const cSnap = await read(classic);
+    const cProfile = captureProfile('ClassicFn', cSnap, undefined, undefined, undefined, fn0);
+    const cRes = await applyProfile(classic, cSnap, cProfile);
+    expect(cRes.skipped).toContain('Fn layer (not supported on this connection)');
   });
 });

@@ -4,7 +4,7 @@
  * The keyboard stores one setup at a time; applying a profile writes it to the keyboard's flash.
  */
 import { useSyncExternalStore } from 'react';
-import { SIDE_LIGHT_FIELDS, type SideLights } from '../protocol/device';
+import { SIDE_LIGHT_FIELDS, type KeyboardSettings, type SideLights } from '../protocol/device';
 import type { RGB } from '../protocol/lighting';
 import type { Macro, MacroAssignment } from '../protocol/macro';
 import { isMacroState } from './macroStore';
@@ -21,6 +21,8 @@ export interface Profile {
   macros: { macros: Macro[]; assignments: Record<number, MacroAssignment> };
   /** Side light bars, when the keyboard could report them (layout B boards). Older profiles have none or only some fields. */
   sideLights?: Partial<SideLights>;
+  /** Fn layer (keymap layer 1, 1024-byte wired view) on layout B boards. */
+  fnLayer?: string;
 }
 
 interface State {
@@ -89,6 +91,8 @@ export function validateProfile(p: unknown): Profile {
   if (typeof o.profile !== 'string' || fromHex(o.profile).length !== 254) throw new Error(`Profile "${o.name}": bad lighting block`);
   if (typeof o.rgbTable !== 'string' || fromHex(o.rgbTable).length !== 1024) throw new Error(`Profile "${o.name}": bad palette`);
   if (typeof o.keyMatrix !== 'string' || fromHex(o.keyMatrix).length !== 1024) throw new Error(`Profile "${o.name}": bad key matrix`);
+  if (o.fnLayer !== undefined && (typeof o.fnLayer !== 'string' || fromHex(o.fnLayer).length !== 1024))
+    throw new Error(`Profile "${o.name}": bad Fn layer`);
   const now = new Date().toISOString();
   return {
     id: typeof o.id === 'string' ? o.id : Math.random().toString(36).slice(2, 10),
@@ -98,10 +102,34 @@ export function validateProfile(p: unknown): Profile {
     profile: o.profile,
     rgbTable: o.rgbTable,
     keyMatrix: o.keyMatrix,
-    perKey: o.perKey && typeof o.perKey === 'object' ? o.perKey : {},
+    perKey: parsePerKeyRecord(o.perKey) ?? {},
     macros: isMacroState(o.macros) ? o.macros : { macros: [], assignments: {} },
     ...(parseSideLights(o.sideLights) ? { sideLights: parseSideLights(o.sideLights) } : {}),
+    ...(o.fnLayer ? { fnLayer: o.fnLayer } : {}),
   };
+}
+
+/** Valid layout-B keyboard settings (debounce 0..4, knob 0..1); out-of-range fields are dropped. */
+export function parseKeyboardSettings(v: unknown): Partial<KeyboardSettings> | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const o = v as Record<string, unknown>;
+  const out: Partial<KeyboardSettings> = {};
+  if (Number.isInteger(o.debounce) && (o.debounce as number) >= 0 && (o.debounce as number) <= 4) out.debounce = o.debounce as number;
+  if (o.knob === 0 || o.knob === 1) out.knob = o.knob;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Validate a per-key colour map (LED index 0..125 -> [r, g, b] bytes). Returns undefined if malformed. */
+export function parsePerKeyRecord(v: unknown): Record<number, RGB> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out: Record<number, RGB> = {};
+  for (const [k, c] of Object.entries(v as Record<string, unknown>)) {
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= 126) return undefined;
+    if (!Array.isArray(c) || c.length !== 3 || !c.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return undefined;
+    out[idx] = [c[0], c[1], c[2]];
+  }
+  return out;
 }
 
 /** The valid side-light fields of an imported value (see SIDE_LIGHT_FIELDS); out-of-range ones are dropped. */

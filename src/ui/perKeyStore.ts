@@ -2,16 +2,23 @@
 import type { RGB } from '../protocol/lighting';
 
 const KEY = 'mk75.perkey.v1';
+let mem: Record<number, RGB> = {};
 
 export function loadPerKey(): Record<number, RGB> {
   try {
-    return JSON.parse(localStorage.getItem(KEY) || '{}');
+    const raw = localStorage.getItem(KEY);
+    if (raw !== null) {
+      mem = JSON.parse(raw);
+      return structuredClone(mem);
+    }
   } catch {
-    return {};
+    /* storage unavailable */
   }
+  return structuredClone(mem);
 }
 
 export function savePerKey(v: Record<number, RGB>) {
+  mem = structuredClone(v);
   try {
     localStorage.setItem(KEY, JSON.stringify(v));
   } catch {
