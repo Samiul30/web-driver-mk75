@@ -6,9 +6,11 @@ import type { KeyboardSettings, Mk75Device, SideLights } from '../protocol/devic
 import { buildLedMatrix, CUSTOM_MODE_INDEX, parseProfile, type RGB } from '../protocol/lighting';
 import { PAGE_LEN, PROFILE_LEN } from '../protocol/mk75';
 import { writeFnLayerIfChanged, writeSettingsIfChanged, writeSideLightsIfChanged } from './applyProfile';
+import { parseAppRules, type AppRulesSettings } from '../protocol/appRules';
 import { parseBatteryLog, serializeLog } from '../protocol/batteryStats';
 import { parseEcoSettings, type EcoSettings } from '../protocol/eco';
 import { parseSettings, type GameModeSettings } from '../protocol/gameMode';
+import { appRulesStore } from './appRulesStore';
 import { batteryStore } from './batteryStore';
 import { ecoStore } from './ecoStore';
 import { effectStore, isEffectList } from './effectStore';
@@ -56,6 +58,8 @@ export interface BackupFile {
   battery?: ReturnType<typeof serializeLog>;
   /** Eco mode settings (browser only; active record is dropped on restore, like Game mode). */
   eco?: EcoSettings;
+  /** Desktop per-app switching rules (optional). */
+  appRules?: AppRulesSettings;
 }
 
 export interface BackupExtras {
@@ -84,6 +88,7 @@ export function buildBackup(snap: DeviceSnapshot, sideLights?: SideLights, extra
     gameMode: gameModeStore.settings(),
     battery: serializeLog(batteryStore.get().log),
     eco: ecoStore.settings(),
+    ...(appRulesStore.get().rules.length ? { appRules: appRulesStore.settings() } : {}),
   };
 }
 
@@ -133,6 +138,11 @@ export function parseBackup(text: string): BackupFile {
     if (!e) throw new Error('Backup eco mode settings are damaged');
     b.eco = e;
   }
+  if (b.appRules !== undefined) {
+    const r = parseAppRules(b.appRules);
+    if (!r) throw new Error('Backup per-app switching rules are damaged');
+    b.appRules = r;
+  }
   return b;
 }
 
@@ -152,6 +162,7 @@ export async function restoreBackup(dev: Mk75Device, snap: DeviceSnapshot, b: Ba
   // The restored key map replaces whatever an active game mode changed: keep (or take) the setups, drop the record.
   gameModeStore.restoreSettings(b.gameMode);
   ecoStore.restoreSettings(b.eco);
+  appRulesStore.restoreSettings(b.appRules);
   const history = parseBatteryLog(b.battery);
   if (history) batteryStore.mergeHistory(history);
   await dev.writeRgbTable(fromHexStr(b.rgbTable));

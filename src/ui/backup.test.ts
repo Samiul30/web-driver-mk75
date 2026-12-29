@@ -9,6 +9,7 @@ import { defaultSettings, GAME_KEYS, GAME_TEMPLATES, planGameModeOn } from '../p
 import { encodeAction, getKeyCode, setKeyCode } from '../protocol/keycodes';
 import { CUSTOM_MODE_INDEX, parseProfile, patchProfile } from '../protocol/lighting';
 import { loadPerKey, savePerKey } from './perKeyStore';
+import { appRulesStore } from './appRulesStore';
 import { buildBackup, parseBackup, restoreBackup, type BackupFile } from './backup';
 import { batteryStore } from './batteryStore';
 import { ecoStore } from './ecoStore';
@@ -305,5 +306,31 @@ describe('backup', () => {
     expect(() => parseBackup(JSON.stringify({ ...base, settings: { debounce: 9 } }))).toThrow(/keyboard settings/);
     expect(() => parseBackup(JSON.stringify({ ...base, perKey: { 0: [300, 0, 0] } }))).toThrow(/per-key/);
     savePerKey({});
+  });
+
+  it('carries desktop per-app switching rules in backups and rejects damaged rules (feature 09)', async () => {
+    macroStore.replaceAll({ macros: [], assignments: {} });
+    appRulesStore.restoreSettings({
+      v: 1,
+      enabled: true,
+      dwellMs: 2500,
+      rules: [
+        { id: 'r1', process: 'valorant-win64-shipping.exe', target: { kind: 'gameMode', setupId: 'shooter' }, restoreOnBlur: true, enabled: true },
+      ],
+    });
+    const expected = appRulesStore.settings();
+    const dev = new Mk75(new MockMk75(0), { readDelayMs: 0, writeDelayMs: 0 });
+    const snap = await read(dev);
+    const file = parseBackup(JSON.stringify(buildBackup(snap)));
+    expect(file.appRules).toEqual(expected);
+
+    appRulesStore.restoreSettings({ v: 1, enabled: false, dwellMs: 2000, rules: [] });
+    await restoreBackup(dev, snap, file);
+    expect(appRulesStore.settings()).toEqual(expected);
+
+    expect(() => parseBackup(JSON.stringify({ ...buildBackup(snap), appRules: { v: 1, enabled: 'nope', dwellMs: 2000, rules: [] } }))).toThrow(
+      /per-app/,
+    );
+    appRulesStore.restoreSettings({ v: 1, enabled: true, dwellMs: 2000, rules: [] });
   });
 });

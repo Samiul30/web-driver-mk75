@@ -14,7 +14,10 @@
     "productName": "MK75 Driver",
     "icon": "../public/icon-512.png",
     "files": [
-      "main.cjs"
+      "main.cjs",
+      "preload.cjs",
+      "hidSelect.cjs",
+      "activeApp.cjs"
     ],
     "extraResources": [
       {

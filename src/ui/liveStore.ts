@@ -24,12 +24,21 @@ import type { DeviceApi } from './useDevice';
 
 export const LIVE_FRAME_MS = 30; // ~33 fps (vendor streams ~50 fps)
 export const ECO_LIVE_FRAME_MS = 100; // ~10 fps while eco mode throttles live streaming
+export const AUTO_RESUME_DELAY_MS = 1200; // brief settle delay after keyboard connect before restarting live effect
+const LIVE_STORAGE_KEY = 'mk75.live.v1';
 const SCREEN_W = 32;
 const SCREEN_H = 12;
 
 export type LiveKind = 'effects' | 'music' | 'screen' | 'signals' | 'custom';
 export type LiveSource = 'solid' | 'rainbow' | 'perkey';
 export type LiveSignal = 'timer' | 'clock' | 'battery';
+
+/** Modes that can restart without a browser share prompt (music loopback is prompt-free on Windows desktop). */
+export function canAutoResumeKind(kind: LiveKind, desktopPlatform: string | null): boolean {
+  if (kind === 'effects' || kind === 'signals' || kind === 'custom') return true;
+  if (kind === 'music') return desktopPlatform === 'win32';
+  return false;
+}
 
 export interface LiveConfig {
   kind: LiveKind;
@@ -62,6 +71,10 @@ export interface LiveState extends LiveConfig {
   ecoOverrideSince: string | null;
   ecoThrottled: boolean;
   gifLabel: string | null;
+  /** Desktop-only opt-in: automatically restart the last eligible live effect after login / keyboard reconnect. */
+  autoResume: boolean;
+  /** Whether a live effect was running when last started/disconnected (cleared on explicit stop). */
+  wasRunning: boolean;
 }
 
 export interface LiveHeaderState {
@@ -71,13 +84,29 @@ export interface LiveHeaderState {
   targetTab: 'Live effects' | 'Per-key RGB';
 }
 
+export interface LiveStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
 export interface LiveDeps {
   ticker: (ms: number, onTick: () => void) => Ticker;
   now: () => number;
   setBatteryLive: (on: boolean) => void;
   notifier: (title: string, body: string) => void;
   getEco: () => EcoStoreState;
+  desktopPlatform?: () => string | null;
+  storage?: LiveStorage | null;
+  autoResumeDelayMs?: number;
 }
+
+const defaultStorage = (): LiveStorage | null => {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+};
 
 const defaultDeps = (): LiveDeps => ({
   ticker: startTicker,
@@ -91,7 +120,76 @@ const defaultDeps = (): LiveDeps => ({
     }
   },
   getEco: () => ecoStore.get(),
+  desktopPlatform: () => (typeof window !== 'undefined' ? window.mk75Desktop?.platform ?? null : null),
+  storage: defaultStorage(),
+  autoResumeDelayMs: AUTO_RESUME_DELAY_MS,
 });
+
+interface PersistedLive {
+  v: 1;
+  autoResume: boolean;
+  wasRunning: boolean;
+  config: Partial<LiveConfig>;
+}
+
+const LIVE_KINDS: readonly LiveKind[] = ['effects', 'music', 'screen', 'signals', 'custom'];
+const LIVE_SOURCES: readonly LiveSource[] = ['solid', 'rainbow', 'perkey'];
+const LIVE_SIGNALS: readonly LiveSignal[] = ['timer', 'clock', 'battery'];
+
+function loadPersisted(storage: LiveStorage | null | undefined): PersistedLive | null {
+  if (!storage) return null;
+  try {
+    const raw = JSON.parse(storage.getItem(LIVE_STORAGE_KEY) || 'null');
+    if (!raw || raw.v !== 1 || typeof raw.autoResume !== 'boolean') return null;
+    const c = raw.config && typeof raw.config === 'object' ? (raw.config as Record<string, unknown>) : {};
+    const config: Partial<LiveConfig> = {};
+    if (LIVE_KINDS.includes(c.kind as LiveKind)) config.kind = c.kind as LiveKind;
+    if (typeof c.customId === 'string') config.customId = c.customId;
+    if (LIVE_SIGNALS.includes(c.signal as LiveSignal)) config.signal = c.signal as LiveSignal;
+    if (typeof c.timerMin === 'number' && Number.isFinite(c.timerMin) && c.timerMin >= 1 && c.timerMin <= 180) config.timerMin = Math.round(c.timerMin);
+    if (typeof c.rtMode === 'string') config.rtMode = c.rtMode as RtMode;
+    if (typeof c.musicMode === 'string') config.musicMode = c.musicMode as MusicMode;
+    if (LIVE_SOURCES.includes(c.source as LiveSource)) config.source = c.source as LiveSource;
+    if (typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color)) config.color = c.color;
+    if (typeof c.speed === 'number' && Number.isFinite(c.speed)) config.speed = c.speed;
+    if (typeof c.brightness === 'number' && Number.isFinite(c.brightness)) config.brightness = c.brightness;
+    if (typeof c.gain === 'number' && Number.isFinite(c.gain)) config.gain = c.gain;
+    if (typeof c.smooth === 'number' && Number.isFinite(c.smooth)) config.smooth = c.smooth;
+    if (typeof c.autoGain === 'boolean') config.autoGain = c.autoGain;
+    return { v: 1, autoResume: raw.autoResume, wasRunning: Boolean(raw.wasRunning), config };
+  } catch {
+    return null;
+  }
+}
+
+function savePersisted(storage: LiveStorage | null | undefined, s: LiveState) {
+  if (!storage) return;
+  try {
+    const payload: PersistedLive = {
+      v: 1,
+      autoResume: s.autoResume,
+      wasRunning: s.wasRunning,
+      config: {
+        kind: s.kind,
+        customId: s.customId,
+        signal: s.signal,
+        timerMin: s.timerMin,
+        rtMode: s.rtMode,
+        musicMode: s.musicMode,
+        source: s.source,
+        color: s.color,
+        speed: s.speed,
+        brightness: s.brightness,
+        gain: s.gain,
+        smooth: s.smooth,
+        autoGain: s.autoGain,
+      },
+    };
+    storage.setItem(LIVE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 function activeLabel(s: LiveConfig): string {
   if (s.kind === 'effects') return s.rtMode;
@@ -113,6 +211,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function createLiveStore(deps: LiveDeps = defaultDeps()) {
+  const getPlatform = () => (deps.desktopPlatform ? deps.desktopPlatform() : null);
+  const storage = deps.storage === undefined ? null : deps.storage;
+  const persisted = loadPersisted(storage);
+
   let state: LiveState = {
     kind: 'effects',
     customId: effectStore.get()[0]?.id ?? '',
@@ -130,6 +232,7 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
     gain: 1.5,
     smooth: 0.55,
     autoGain: true,
+    ...(persisted?.config ?? {}),
     running: false,
     audioLabel: null,
     screenLabel: null,
@@ -141,6 +244,8 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
     ecoOverrideSince: null,
     ecoThrottled: false,
     gifLabel: null,
+    autoResume: persisted?.autoResume ?? false,
+    wasRunning: persisted?.wasRunning ?? false,
   };
 
   let preview = new Map<number, string>();
@@ -152,6 +257,7 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
 
   let currentApi: DeviceApi | null = null;
   let tickerHandle: Ticker | null = null;
+  let autoResumeTimer: ReturnType<typeof setTimeout> | null = null;
   let activeFrameMs = LIVE_FRAME_MS;
   let keydownOff: (() => void) | null = null;
   let gifStop: (() => void) | null = null;
@@ -214,6 +320,13 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
     const overridden = !!eco.active && state.ecoOverrideSince === eco.active.since;
     const throttled = !!eco.active && !overridden && eco.settings.live === 'throttle';
     return throttled ? ECO_LIVE_FRAME_MS : LIVE_FRAME_MS;
+  }
+
+  function cancelAutoResume() {
+    if (autoResumeTimer !== null) {
+      clearTimeout(autoResumeTimer);
+      autoResumeTimer = null;
+    }
   }
 
   function stopTickerOnly() {
@@ -403,20 +516,26 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
   /**
    * Stop streaming immediately without rewriting `snap.profile` (used before Lighting/Per-key/Profile/Game mode
    * writes so the live ticker never paints over the newly saved effect, and on device disconnect).
+   * Pass `keepAutoResume = true` on disconnect so replugging the keyboard can auto-resume when enabled.
    */
-  function stopSilently() {
+  function stopSilently(keepAutoResume = false) {
+    cancelAutoResume();
     if (gifStop) {
       const fn = gifStop;
       gifStop = null;
       fn();
     }
-    if (!state.running && !state.gifLabel) return;
+    const nextWasRunning = keepAutoResume ? state.wasRunning : false;
+    if (!state.running && !state.gifLabel && state.wasRunning === nextWasRunning) return;
     stopTickerOnly();
     deps.setBatteryLive(false);
-    emit({ ...state, running: false, gifLabel: null, fps: 0, sentFps: 0 });
+    const next = { ...state, running: false, gifLabel: null, fps: 0, sentFps: 0, wasRunning: nextWasRunning };
+    emit(next);
+    if (!keepAutoResume) savePersisted(storage, next);
   }
 
   function start(api: DeviceApi) {
+    cancelAutoResume();
     currentApi = api;
     if (!api.dev || !api.dev.canStream) return;
     // Stop any active GIF playback first so two tickers never fight over sendLiveFrame.
@@ -431,7 +550,7 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
     const eco = deps.getEco();
     const ecoOverrideSince = eco.active ? eco.active.since : state.ecoOverrideSince;
     const ecoThrottled = !!eco.active && ecoOverrideSince !== eco.active.since && eco.settings.live === 'throttle';
-    emit({
+    const next = {
       ...state,
       running: true,
       gifLabel: null,
@@ -441,12 +560,39 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
       timerLeft: null,
       fps: 0,
       sentFps: 0,
-    });
+      wasRunning: true,
+    };
+    emit(next);
+    savePersisted(storage, next);
     deps.setBatteryLive(true);
     launchTicker(currentFrameMs(), true);
   }
 
+  function canResume(api?: DeviceApi): boolean {
+    const targetApi = api ?? currentApi;
+    if (!targetApi?.dev?.canStream) return false;
+    if (state.running || state.gifLabel) return false;
+    if (state.kind === 'music') return Boolean(state.audioLabel) || canAutoResumeKind('music', getPlatform());
+    if (state.kind === 'screen') return Boolean(state.screenLabel);
+    return canAutoResumeKind(state.kind, getPlatform());
+  }
+
+  /** Resume the configured live effect (starting Windows loopback audio automatically if needed). */
+  async function resume(api?: DeviceApi) {
+    const targetApi = api ?? currentApi;
+    if (!targetApi?.dev?.canStream || state.running) return;
+    if (state.kind === 'music' && !state.audioLabel) {
+      if (!canAutoResumeKind('music', getPlatform())) return;
+      await startAudio('system', targetApi);
+      if (!state.audioLabel) return;
+    }
+    if (state.kind === 'screen' && !state.screenLabel) return;
+    if (!currentApi?.dev?.canStream) return;
+    start(targetApi);
+  }
+
   async function stop(api?: DeviceApi) {
+    cancelAutoResume();
     const targetApi = api ?? currentApi;
     if (gifStop) {
       const fn = gifStop;
@@ -461,10 +607,19 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
       }
       return;
     }
-    if (!state.running) return;
+    if (!state.running) {
+      if (state.wasRunning) {
+        const next = { ...state, wasRunning: false };
+        emit(next);
+        savePersisted(storage, next);
+      }
+      return;
+    }
     stopTickerOnly();
     deps.setBatteryLive(false);
-    emit({ ...state, running: false, fps: 0, sentFps: 0 });
+    const next = { ...state, running: false, fps: 0, sentFps: 0, wasRunning: false };
+    emit(next);
+    savePersisted(storage, next);
     if (targetApi?.dev && targetApi.snap) {
       await targetApi.run('Restoring saved lighting', async () => {
         // The vendor sends no "stop" command; re-writing the stored profile brings the saved effect back at once.
@@ -491,15 +646,44 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
     if (state.gifLabel !== null) emit({ ...state, gifLabel: null });
   }
 
-  /** Sync with latest DeviceApi (disconnect stops streaming cleanly) and Eco mode (pause/throttle across tabs). */
+  /** Sync with latest DeviceApi (disconnect stops streaming cleanly, desktop reconnect auto-resumes on opt-in) and Eco mode. */
   function syncContext(api: DeviceApi, eco: EcoStoreState) {
     const prevDev = currentApi?.dev ?? null;
     currentApi = api;
 
     if (prevDev && prevDev !== api.dev) {
-      stopSilently();
+      stopSilently(true);
       stopAudio();
       stopScreen();
+    }
+
+    // Desktop-only opt-in: after initial connect/reconnect settles, restart the saved live effect.
+    const platform = getPlatform();
+    if (
+      platform !== null &&
+      api.dev &&
+      api.dev.canStream &&
+      api.snap &&
+      prevDev !== api.dev &&
+      state.autoResume &&
+      state.wasRunning &&
+      !state.running &&
+      !state.gifLabel &&
+      canAutoResumeKind(state.kind, platform) &&
+      !(eco.active && eco.settings.live === 'pause')
+    ) {
+      cancelAutoResume();
+      const targetDev = api.dev;
+      const delay = deps.autoResumeDelayMs ?? AUTO_RESUME_DELAY_MS;
+      autoResumeTimer = setTimeout(() => {
+        autoResumeTimer = null;
+        const latestApi = currentApi;
+        if (!latestApi?.dev || latestApi.dev !== targetDev || !latestApi.snap || latestApi.busy) return;
+        if (!state.autoResume || !state.wasRunning || state.running || state.gifLabel) return;
+        const latestEco = deps.getEco();
+        if (latestEco.active && latestEco.settings.live === 'pause') return;
+        void resume(latestApi);
+      }, delay);
     }
 
     if (!eco.active) {
@@ -543,8 +727,19 @@ export function createLiveStore(deps: LiveDeps = defaultDeps()) {
       return () => headerSubs.delete(f);
     },
     patch(p: Partial<LiveConfig>) {
-      emit({ ...state, ...p });
+      const next = { ...state, ...p };
+      emit(next);
+      savePersisted(storage, next);
     },
+    setAutoResume(autoResume: boolean) {
+      const next = { ...state, autoResume };
+      emit(next);
+      savePersisted(storage, next);
+      if (!autoResume) cancelAutoResume();
+    },
+    activeLabel: () => activeLabel(state),
+    canResume,
+    resume,
     setBattery(battery: { level: number; charging: boolean } | null) {
       emit({ ...state, battery });
     },

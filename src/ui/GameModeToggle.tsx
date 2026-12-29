@@ -1,6 +1,7 @@
 /** Game mode's header toggle (in the app shell; setups are edited on the Game mode page, GameModeTab.tsx). */
 import { useEffect } from 'react';
 import { describeSetup } from '../protocol/gameMode';
+import { appRulesStore } from './appRulesStore';
 import { gameModeStore, turnGameModeOff, turnGameModeOn, useGameModeStatus } from './gameModeStore';
 import type { DeviceApi } from './useDevice';
 
@@ -21,7 +22,13 @@ export function GameModeToggle({ api, onSetup }: { api: DeviceApi; onSetup: () =
         className={on ? 'primary' : ''}
         aria-pressed={on}
         disabled={!!api.busy || (!blocked && !api.snap)}
-        onClick={() => (blocked ? onSetup() : void (on ? turnGameModeOff(api) : turnGameModeOn(api)))}
+        onClick={() => {
+          if (blocked) onSetup();
+          else {
+            appRulesStore.notifyManualOverride();
+            void (on ? turnGameModeOff(api) : turnGameModeOn(api));
+          }
+        }}
         title={blocked ? 'Saved game mode undo record needs review — click to open Game mode' : on ? `Game mode is on (${name}). Click to put everything back.` : `Turn on game mode "${name}": ${describeSetup(setup)}`}
       >
         {blocked ? 'Undo saved' : `Game mode${on ? ' on' : ''}`}
