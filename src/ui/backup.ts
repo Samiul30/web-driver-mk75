@@ -12,6 +12,7 @@ import { batteryStore } from './batteryStore';
 import { ecoStore } from './ecoStore';
 import { effectStore, isEffectList } from './effectStore';
 import { gameModeStore } from './gameModeStore';
+import { liveStore } from './liveStore';
 import { keymapProfileStore, validateKeymapProfile, type KeymapProfile } from './keymapProfileStore';
 import { isMacroState, macroStore } from './macroStore';
 import { parseSideLights, profileStore, validateProfile, type Profile } from './profileStore';
@@ -127,6 +128,7 @@ export async function restoreBackup(dev: Mk75Device, snap: DeviceSnapshot, b: Ba
     await dev.writeMacroPages(plan.pages);
   }
   await dev.writeKeyMatrix(matrix);
+  liveStore.stopSilently();
   await dev.writeProfile(fromHexStr(b.profile));
   if (b.sideLights && (await writeSideLightsIfChanged(dev, b.sideLights)) === 'unsupported') {
     notes.push('The side lights in the backup were skipped: this connection has no side-light control.');

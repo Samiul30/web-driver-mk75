@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_H, BOARD_W, coloursToRecord, placeImage, recordToFrame, sampleBoard, type Placement } from '../protocol/imageMap';
 import { buildLedMatrix, CUSTOM_MODE_INDEX, hex, parseProfile, patchProfile, type RGB } from '../protocol/lighting';
 import { Keyboard } from './Keyboard';
+import { liveStore } from './liveStore';
 import { perKeyMap, savePerKey } from './perKeyStore';
 import { startTicker } from './ticker';
 import type { DeviceApi } from './useDevice';
@@ -125,6 +126,14 @@ export function ImageToKeys({ api, onSaved }: { api: DeviceApi; onSaved?: (color
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, img, dev]);
 
+  // Coordinate GIF keyboard streaming with liveStore so two tickers never fight over sendLiveFrame.
+  useEffect(() => {
+    if (playing !== 'keyboard' || !img) return;
+    const stopFromOutside = () => setPlaying('off');
+    liveStore.registerGifPlayback(img.name, stopFromOutside);
+    return () => liveStore.unregisterGifPlayback(stopFromOutside);
+  }, [playing, img]);
+
   // Restore the saved effect if we leave while streaming, and release decoded ImageBitmaps on unmount.
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -154,6 +163,7 @@ export function ImageToKeys({ api, onSaved }: { api: DeviceApi; onSaved?: (color
     dev &&
     snap &&
     api.run('Saving image as per-key colours', async () => {
+      liveStore.stopSilently();
       savePerKey(current);
       onSaved?.(current);
       await dev.writeLedMatrix(buildLedMatrix(perKeyMap(current)));

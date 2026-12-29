@@ -4,6 +4,7 @@ import { MK75_KEYS } from '../device/mk75Layout';
 import { heatmapColours, SAMPLE_TEXTS, scoreTyping, wpm } from '../protocol/heatmap';
 import { buildLedMatrix, CUSTOM_MODE_INDEX, hex, parseProfile, patchProfile } from '../protocol/lighting';
 import { Keyboard } from './Keyboard';
+import { liveStore } from './liveStore';
 import { perKeyMap, savePerKey } from './perKeyStore';
 import type { DeviceApi } from './useDevice';
 
@@ -86,6 +87,7 @@ export function TypingHeatmap({ api }: { api?: DeviceApi }) {
     api.run('Saving heatmap to keyboard', async () => {
       const { dev, snap } = api;
       if (!dev || !snap) return;
+      liveStore.stopSilently();
       savePerKey(heat);
       await dev.writeLedMatrix(buildLedMatrix(perKeyMap(heat)));
       const st = parseProfile(snap.profile);

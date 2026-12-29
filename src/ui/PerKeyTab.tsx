@@ -4,6 +4,7 @@ import { buildLedMatrix, CUSTOM_MODE_INDEX, fromHex, hex, parseProfile, patchPro
 import { COLOURWAY_FILLS, colourwayFill, gradient, REGIONS, type GradientDir } from '../protocol/perKeyTools';
 import { ImageToKeys } from './ImageToKeys';
 import { Keyboard } from './Keyboard';
+import { liveStore } from './liveStore';
 import { loadPerKey, savePerKey } from './perKeyStore';
 import { shareLink } from './presetStore';
 import type { DeviceApi } from './useDevice';
@@ -74,6 +75,7 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
 
   const apply = () =>
     api.run('Saving per-key colours', async () => {
+      liveStore.stopSilently();
       const map = new Map<number, RGB>(Object.entries(colors).map(([k, v]) => [Number(k), v]));
       await dev.writeLedMatrix(buildLedMatrix(map));
       const st = parseProfile(snap.profile);

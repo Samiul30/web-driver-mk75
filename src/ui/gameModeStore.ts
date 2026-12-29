@@ -21,6 +21,7 @@ import {
 } from '../protocol/gameMode';
 import type { Mk75Device } from '../protocol/device';
 import { buildLedMatrix, CUSTOM_MODE_INDEX, parseProfile } from '../protocol/lighting';
+import { liveStore } from './liveStore';
 import { loadPerKey, perKeyMap } from './perKeyStore';
 import type { DeviceApi, DeviceSnapshot } from './useDevice';
 
@@ -193,11 +194,13 @@ export function turnGameModeOn(api: ToggleApi) {
       await dev.writeKeyMatrix(plan.matrix);
     }
     if (frozen.lighting.kind === 'zones') {
+      liveStore.stopSilently();
       record = { ...record, perKeyWritten: true };
       gameModeStore.setActive(record, plan.skipped, frozen.name, true, binding);
       await dev.writeLedMatrix(buildLedMatrix(zoneColours(frozen.lighting)));
     }
     if (profileChanged) {
+      liveStore.stopSilently();
       if (!record.profile.length) record = { ...record, profile: plan.record.profile };
       gameModeStore.setActive(record, plan.skipped, frozen.name, true, binding);
       await dev.writeProfile(plan.profile);

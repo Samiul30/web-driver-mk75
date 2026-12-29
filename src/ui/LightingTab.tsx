@@ -13,6 +13,7 @@ import {
   type RGB,
 } from '../protocol/lighting';
 import { EffectPreview } from './EffectPreview';
+import { liveStore } from './liveStore';
 import type { DeviceApi } from './useDevice';
 
 export function LightingTab({ api }: { api: DeviceApi }) {
@@ -39,6 +40,7 @@ export function LightingTab({ api }: { api: DeviceApi }) {
 
   const apply = () =>
     api.run('Saving lighting', async () => {
+      liveStore.stopSilently();
       const custom = state.activeIndex === CUSTOM_MODE_INDEX;
       const paletteChanged = !custom && JSON.stringify(pal) !== JSON.stringify(initialPal);
       // Vendor order: RGB table (only when not in Self-define), then profile.
