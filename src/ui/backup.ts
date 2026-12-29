@@ -12,6 +12,7 @@ import { batteryStore } from './batteryStore';
 import { ecoStore } from './ecoStore';
 import { effectStore, isEffectList } from './effectStore';
 import { gameModeStore } from './gameModeStore';
+import { keymapProfileStore, validateKeymapProfile, type KeymapProfile } from './keymapProfileStore';
 import { isMacroState, macroStore } from './macroStore';
 import { parseSideLights, profileStore, validateProfile, type Profile } from './profileStore';
 import { withMacroCodes } from './saveKeys';
@@ -33,6 +34,8 @@ export interface BackupFile {
   macros?: ReturnType<typeof macroStore.get>;
   /** Saved profiles (browser only). */
   profiles?: Profile[];
+  /** Saved keymap-only profiles (browser only). */
+  keymapProfiles?: KeymapProfile[];
   /** Custom live effects (browser only). */
   effects?: ReturnType<typeof effectStore.get>;
   /**
@@ -57,6 +60,7 @@ export function buildBackup(snap: DeviceSnapshot, sideLights?: SideLights): Back
     ...(sideLights ? { sideLights: { ...sideLights } } : {}),
     macros: macroStore.get(),
     profiles: profileStore.get().profiles,
+    keymapProfiles: keymapProfileStore.get().profiles,
     effects: effectStore.get(),
     gameMode: gameModeStore.settings(),
     battery: serializeLog(batteryStore.get().log),
@@ -76,6 +80,10 @@ export function parseBackup(text: string): BackupFile {
   if (b.profiles !== undefined) {
     if (!Array.isArray(b.profiles)) throw new Error('Backup profiles are damaged');
     b.profiles = b.profiles.map(validateProfile);
+  }
+  if (b.keymapProfiles !== undefined) {
+    if (!Array.isArray(b.keymapProfiles)) throw new Error('Backup keymap profiles are damaged');
+    b.keymapProfiles = b.keymapProfiles.map(validateKeymapProfile);
   }
   if (b.sideLights !== undefined) {
     const s = parseSideLights(b.sideLights);
@@ -107,6 +115,7 @@ export async function restoreBackup(dev: Mk75Device, snap: DeviceSnapshot, b: Ba
   if (b.macros) macroStore.replaceAll(b.macros);
   if (b.effects?.length) effectStore.replaceAll(b.effects);
   if (b.profiles?.length) profileStore.replaceAll(b.profiles);
+  if (b.keymapProfiles?.length) keymapProfileStore.replaceAll(b.keymapProfiles);
   // The restored key map replaces whatever an active game mode changed: keep (or take) the setups, drop the record.
   gameModeStore.restoreSettings(b.gameMode);
   ecoStore.restoreSettings(b.eco);
