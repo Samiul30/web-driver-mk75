@@ -3,14 +3,14 @@ import { MK75_KEYS } from '../../device/mk75Layout';
 import { encodeAction, getKeyCode, setKeyCode } from '../keycodes';
 import { CUSTOM_GROUP, CUSTOM_MODE_INDEX, parseProfile, patchProfile, parseRgbTable, patchRgbTable } from '../lighting';
 import { wiredToWireless, wirelessToWired } from './codes';
-import { WirelessLink, type ReportIO } from './link';
+import { readRetryDelay, WirelessLink, type ReportIO } from './link';
 import { planMacros } from '../macro';
 import { MockWirelessIO, PALETTE_TAIL } from './mockWireless';
 import { Mk75Wireless } from './mk75Wireless';
 import { buildPacket, chunk } from './packet';
 
 const hx = (id: number, b: Uint8Array) => [id, ...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
-const fast = { pace: 0, livePace: 0, ackMs: 300, readMs: 300 };
+const fast = { pace: 0, livePace: 0, ackMs: 300, readMs: 300, gapMs: 30 };
 
 it('logs only input reports on the wireless configuration route', async () => {
   let emit!: (id: number, data: Uint8Array) => void;
@@ -234,9 +234,111 @@ describe('Mk75Wireless adapter against the simulator', () => {
 
   it('Bluetooth: a packet that never arrives still fails the read instead of hanging', async () => {
     const io = new MockWirelessIO();
-    io.dropReply = (cmd, _round, index) => cmd === 0x44 && index === 5;
+    let requests = 0;
+    io.dropReply = (cmd, round, index) => cmd === 0x44 && ((requests = round), index === 5);
     const link = new WirelessLink(io, 0x13, undefined, fast);
     await expect(link.read(0x44, 0, 128)).rejects.toThrow(/timeout reading 0x44 \(9 packets\)/);
+    expect(requests).toBe(17); // 1 progressing + 16 stale partial attempts
+  });
+
+  it('Bluetooth: recovers past 8 stale retries when drop parity repeats on 0x44 and 0x49 (issue #50)', async () => {
+    const io = new MockWirelessIO();
+    let rounds44 = 0;
+    let rounds49 = 0;
+    // Matches Follow-up Cycle 3 (0x44 missing 5,7,9 until rounds 13-14) and Baseline Cycle 2 (0x49 missing 30 until round 13).
+    io.dropReply = (cmd, round, index) => {
+      if (cmd === 0x44) {
+        rounds44 = round;
+        if (round <= 12) return index === 5 || index === 7 || index === 9;
+        if (round === 13) return index === 7;
+        return false;
+      }
+      if (cmd === 0x49) {
+        rounds49 = round;
+        return round <= 12 && index === 30;
+      }
+      return false;
+    };
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x13, undefined, fast), '3632');
+    const p = await dev.readProfile();
+    expect(p[0x11]).toBe(4);
+    expect(rounds44).toBe(14);
+    const pal = await dev.readRgbTable();
+    expect(parseRgbTable(pal)[0][0]).toEqual([255, 0, 0]);
+    expect(rounds49).toBe(13);
+  });
+
+  it('Bluetooth: readRetryDelay varies short partial retries and inserts settle pauses every 3rd stale try', () => {
+    expect(readRetryDelay(0, 0, true, 0)).toBe(0);
+    expect(readRetryDelay(2, 1, false, 100)).toBe(100); // silent reads already waited readMs
+    const short = [0, 1, 2, 3, 4].map((a) => readRetryDelay(a, 1, true, 100));
+    expect(new Set(short).size).toBe(5);
+    expect(short.every((ms) => ms >= 100 && ms < 200)).toBe(true);
+    // Every 3rd consecutive stale attempt escalates to a longer settle pause (500 -> 800 -> 1000+ ms).
+    const s3 = readRetryDelay(3, 3, true, 100);
+    const s6 = readRetryDelay(6, 6, true, 100);
+    const s9 = readRetryDelay(9, 9, true, 100);
+    expect(s3).toBeGreaterThanOrEqual(500);
+    expect(s6).toBeGreaterThanOrEqual(800);
+    expect(s9).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('Bluetooth: drains trailing packets when a multi-packet read completes mid-burst (issue #50)', async () => {
+    const subs = new Set<(id: number, body: Uint8Array) => void>();
+    const events: string[] = [];
+    let rounds = 0;
+    const ledPkts = chunk(0x13, 0x44, 0, new Uint8Array(128));
+    const batPkt = buildPacket(0x13, 0x4a, 1, 0, 0, Uint8Array.of(90, 0x01));
+    const io: ReportIO = {
+      name: 'Mid-burst drain mock',
+      async send(_id, body) {
+        events.push(`out:0x${body[0].toString(16)}`);
+        if (body[0] === 0x44) {
+          rounds++;
+          if (rounds === 1) {
+            // Deliver everything except idx 3 so round 2 completes mid-burst on idx 3.
+            for (const p of ledPkts) if (p[2] !== 3) setTimeout(() => subs.forEach((f) => f(0x13, p)), 1);
+          } else {
+            // Round 2 delivers idx 3 early, then trailing packets 5 and 9 over the next 20 ms.
+            setTimeout(() => subs.forEach((f) => f(0x13, ledPkts[3])), 1);
+            setTimeout(() => {
+              events.push('in:0x44:5');
+              subs.forEach((f) => f(0x13, ledPkts[5]));
+            }, 10);
+            setTimeout(() => {
+              events.push('in:0x44:9');
+              subs.forEach((f) => f(0x13, ledPkts[9]));
+            }, 20);
+          }
+        } else if (body[0] === 0x4a) {
+          setTimeout(() => subs.forEach((f) => f(0x13, batPkt)), 1);
+        }
+      },
+      onInput(cb) {
+        subs.add(cb);
+        return () => subs.delete(cb);
+      },
+      async close() {},
+    };
+    const link = new WirelessLink(io, 0x13, undefined, { pace: 0, livePace: 0, ackMs: 300, readMs: 200, gapMs: 30, retryMs: 0, drainMs: 40 });
+    await link.read(0x44, 0, 128);
+    await link.read(0x4a, 0, 2);
+    // The trailing 0x44 burst finished before 0x4a was sent.
+    expect(events.indexOf('in:0x44:9')).toBeLessThan(events.indexOf('out:0x4a'));
+  });
+
+  it('checkModel after readRgbTable reuses the cached palette without a second 0x49 read', async () => {
+    const io = new MockWirelessIO();
+    let paletteRequests = 0;
+    const origSend = io.send.bind(io);
+    io.send = (id, body) => {
+      if (body[0] === 0x49) paletteRequests++;
+      return origSend(id, body);
+    };
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x13, undefined, fast), '3632');
+    await dev.readRgbTable();
+    expect([...(await dev.checkModel())!]).toEqual([3, 0, 0, 0, 0, 0xc6]);
+    expect(paletteRequests).toBe(1);
   });
 
   it('knob mode round-trips through byte 0x1A', async () => {
