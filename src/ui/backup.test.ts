@@ -11,6 +11,7 @@ import { batteryStore } from './batteryStore';
 import { ecoStore } from './ecoStore';
 import { defaultEcoSettings } from '../protocol/eco';
 import { gameModeStore, selectedSetup } from './gameModeStore';
+import { captureKeymapProfile, keymapProfileStore } from './keymapProfileStore';
 import { macroStore } from './macroStore';
 import type { DeviceSnapshot } from './useDevice';
 
@@ -160,6 +161,24 @@ describe('backup', () => {
 
     expect(() => parseBackup(JSON.stringify({ ...buildBackup(snap), eco: { v: 1, enabled: 'yes' } }))).toThrow(/eco mode/);
     ecoStore.restoreSettings(defaultEcoSettings());
+  });
+
+  it('carries keymap profiles in backups and rejects damaged keymap profiles', async () => {
+    macroStore.replaceAll({ macros: [], assignments: {} });
+    keymapProfileStore.replaceAll([]);
+    const dev = new Mk75(new MockMk75(0), { readDelayMs: 0, writeDelayMs: 0 });
+    const snap = await read(dev);
+    const kp = captureKeymapProfile('Coding', snap.matrix);
+    keymapProfileStore.upsert(kp);
+    const file = parseBackup(JSON.stringify(buildBackup(snap)));
+    expect(file.keymapProfiles).toEqual([kp]);
+
+    keymapProfileStore.replaceAll([]);
+    await restoreBackup(dev, snap, file);
+    expect(keymapProfileStore.get().profiles).toEqual([kp]);
+
+    expect(() => parseBackup(JSON.stringify({ ...buildBackup(snap), keymapProfiles: [{ name: 'Bad', keyMatrix: '00' }] }))).toThrow(/bad key matrix/);
+    keymapProfileStore.replaceAll([]);
   });
 
   it('rejects a layout-B backup on classic Mk75 before any writes or store changes', async () => {
