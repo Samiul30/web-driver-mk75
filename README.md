@@ -92,6 +92,7 @@ hardware. They are hidden on the live site and only appear when you run it local
   tab is in the background (worker clock), and stopping restores your saved effect.
 
 ### Key mapping
+- **Keymap profiles:** create, switch, update, rename, duplicate, and export/import named key-mapping profiles directly from the Key mapping tab without touching lighting, palette, or per-key colours.
 - Remap any key, and on current MK75 boards also what it does while Fn is held (**Fn layer**, experimental):
   - a key or combination (press it, or pick from a list), or a modifier
   - media keys (play/pause, volume, mute, browser and app keys)

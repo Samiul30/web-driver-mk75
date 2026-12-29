@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MK75_KEYS } from '../device/mk75Layout';
 import { isMk75HidDevice, openMk75, requestMk75 } from '../protocol/connect';
 import { connectionLabel, type Mk75Device } from '../protocol/device';
@@ -12,7 +12,7 @@ export interface LogLine {
   t: number;
   dir: 'out' | 'in' | 'info' | 'error';
   text: string;
-  /** Full packet bytes (hex) for the device-data contribution; the text above shows only 16. */
+  /** Packet bytes (hex) for the device-data contribution, with macro payloads removed. */
   hex?: string;
 }
 
@@ -28,16 +28,29 @@ const fmt = (d: Uint8Array) => {
 };
 
 /**
- * Macro writes can hold typed text (passwords), so logs keep only their 7-byte header:
- * wired report 0x06 op 0x05/0x85, wireless cmd 0x03/0x43.
+ * Strip macro payloads before the shared log reaches either export (contribution file, issue diagnostics).
+ * A macro can hold typed text, so only its header is kept: 7 bytes of a wired report-0x06 frame
+ * (`[op, sub, 0, flag, 0,0,0]`; 8 with the report ID Chrome sometimes prepends), or the 4-byte header of a
+ * wireless macro packet (`[cmd, total, index, (sub<<4)|len]`) — never the 14 payload bytes or the checksum.
  */
-export function logBytes(d: Uint8Array, macro: boolean): Pick<LogLine, 'text' | 'hex'> {
-  const shown = macro ? d.slice(0, 7) : d;
-  return { text: macro ? `${fmt(shown).replace(/ \(\d+ B\)$/, '')} … macro data hidden (${d.length} B)` : fmt(d), hex: toHex(shown) };
+export function logBytes(d: Uint8Array, reportId?: number): Pick<LogLine, 'text' | 'hex'> {
+  let header: number | undefined;
+  if (reportId === undefined) {
+    if (d[0] === 0x03 || d[0] === 0x43) header = 4;
+  } else if (reportId === 0x06) {
+    if ((d[0] & 0x7f) === 0x05) header = 7;
+    else if (d[0] === 0x06 && (d[1] & 0x7f) === 0x05) header = 8;
+  }
+  if (header === undefined || d.length <= header) return { text: fmt(d), hex: toHex(d) };
+  const shown = d.subarray(0, header);
+  return { text: `${fmt(shown).replace(/ \(\d+ B\)$/, '')} … macro data hidden (${d.length} B)`, hex: toHex(shown) };
 }
-const isWiredMacro = (id: number, d: Uint8Array) => id === 0x06 && (d[0] & 0x7f) === 0x05;
-const isWirelessMacro = (d: Uint8Array) => (d[0] & 0xbf) === 0x03;
 
+/** Prefix a wired frame's hex with its report ID unless Chrome already prepended 0x06 on a macro frame. */
+export function wiredLogHex(id: number, data: Uint8Array, hex: string): string {
+  if (id === 0x06 && data[0] === 0x06 && (data[1] & 0x7f) === 0x05) return hex;
+  return `${id.toString(16).padStart(2, '0')}${hex}`;
+}
 /**
  * What this browser tab is connected to, kept in sessionStorage so a page refresh can reopen it
  * (WebHID handles don't survive a reload). Cleared only when the user clicks Disconnect.
@@ -85,20 +98,47 @@ export function createRunQueue(onBusy: (label: string | null) => void) {
   };
 }
 
+export const deviceLogStore = (() => {
+  let entries: LogLine[] = [];
+  const subs = new Set<() => void>();
+  const emit = () => {
+    subs.forEach((f) => f());
+  };
+  return {
+    get: (): LogLine[] => entries,
+    subscribe(fn: () => void): () => void {
+      subs.add(fn);
+      return () => {
+        subs.delete(fn);
+      };
+    },
+    push(l: Omit<LogLine, 't'>): void {
+      entries = [...entries.slice(-400), { ...l, t: Date.now() }];
+      emit();
+    },
+    clear(): void {
+      if (entries.length === 0) return;
+      entries = [];
+      emit();
+    },
+  };
+})();
+
+export function useDeviceLog(): LogLine[] {
+  return useSyncExternalStore(deviceLogStore.subscribe, deviceLogStore.get);
+}
+
 export function useDevice() {
   const [dev, setDev] = useState<Mk75Device | null>(null);
   const [modelId, setModelId] = useState<Uint8Array | null>(null);
   const [snap, setSnap] = useState<DeviceSnapshot | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [log, setLog] = useState<LogLine[]>([]);
-  const logRef = useRef<LogLine[]>([]);
   const runQueueRef = useRef<ReturnType<typeof createRunQueue> | null>(null);
   if (!runQueueRef.current) runQueueRef.current = createRunQueue(setBusy);
 
   const push = useCallback((l: Omit<LogLine, 't'>) => {
-    logRef.current = [...logRef.current.slice(-400), { ...l, t: Date.now() }];
-    setLog(logRef.current);
+    deviceLogStore.push(l);
   }, []);
 
   const run = useCallback(
@@ -119,14 +159,14 @@ export function useDevice() {
 
   const wiredLog = useCallback(
     (dir: 'out' | 'in', id: number, data: Uint8Array) => {
-      const b = logBytes(data, isWiredMacro(id, data));
-      push({ dir, text: `#${id.toString(16).padStart(2, '0')} ${b.text}`, hex: `${id.toString(16).padStart(2, '0')}${b.hex}` });
+      const b = logBytes(data, id);
+      push({ dir, text: `#${id.toString(16).padStart(2, '0')} ${b.text}`, hex: wiredLogHex(id, data, b.hex ?? '') });
     },
     [push],
   );
   const wirelessLog = useCallback(
     (dir: 'out' | 'in', body: Uint8Array) => {
-      const b = logBytes(body, isWirelessMacro(body));
+      const b = logBytes(body);
       push({ dir, text: `2.4G ${b.text}`, hex: b.hex });
     },
     [push],
@@ -135,17 +175,25 @@ export function useDevice() {
   const attach = useCallback(
     async (d: Mk75Device, session: SessionKind) => {
       push({ dir: 'info', text: `Connected: ${d.transport.name} (${connectionLabel(d.connection).long})` });
-      const id = await d.checkModel();
-      setModelId(id);
-      if (id && !(id[0] === 0x03 && id[5] === 0xc6)) push({ dir: 'error', text: 'Model id differs from the MK75 (03 00 00 00 00 C6)' });
-      const profile = await d.readProfile();
-      const matrix = await d.readKeyMatrix();
-      const rgbTable = await d.readRgbTable();
-      setDev(d);
-      setSnap({ profile, matrix, rgbTable });
-      writeSession(session);
-      // Dev-only test hook (stripped from production builds).
-      if (import.meta.env.DEV) (window as unknown as { __mk75?: unknown }).__mk75 = { dev: d };
+      try {
+        const profile = await d.readProfile();
+        const matrix = await d.readKeyMatrix();
+        const rgbTable = await d.readRgbTable();
+        // Read the palette before checkModel(): over wireless/Bluetooth, checkModel() reads the model id copy
+        // from the cached palette instead of running a second 35-packet 0x49 transfer (issue #50).
+        const id = await d.checkModel();
+        setModelId(id);
+        if (id && !(id[0] === 0x03 && id[5] === 0xc6)) push({ dir: 'error', text: 'Model id differs from the MK75 (03 00 00 00 00 C6)' });
+        setDev(d);
+        setSnap({ profile, matrix, rgbTable });
+        writeSession(session);
+        // Dev-only test hook (stripped from production builds).
+        if (import.meta.env.DEV) (window as unknown as { __mk75?: unknown }).__mk75 = { dev: d };
+      } catch (e) {
+        // Close the HID handle on a failed connect so listeners don't leak and the next Connect reopens cleanly.
+        await d.transport.close().catch(() => undefined);
+        throw e;
+      }
     },
     [push],
   );
@@ -224,7 +272,30 @@ export function useDevice() {
     [dev, run],
   );
 
-  return { dev, modelId, snap, setSnap, busy, error, setError, log, push, run, connect, connectDemo, reconnect, grantedDevices, disconnect, refresh, isDemo: !!dev?.simulated };
+  return useMemo(
+    () => ({
+      dev,
+      modelId,
+      snap,
+      setSnap,
+      busy,
+      error,
+      setError,
+      get log() {
+        return deviceLogStore.get();
+      },
+      push,
+      run,
+      connect,
+      connectDemo,
+      reconnect,
+      grantedDevices,
+      disconnect,
+      refresh,
+      isDemo: !!dev?.simulated,
+    }),
+    [dev, modelId, snap, busy, error, push, run, connect, connectDemo, reconnect, grantedDevices, disconnect, refresh],
+  );
 }
 
 export type DeviceApi = ReturnType<typeof useDevice>;

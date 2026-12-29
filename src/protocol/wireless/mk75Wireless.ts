@@ -44,7 +44,7 @@ const RAW_TYPES = [0x03, 0x08];
 
 const u32 = (b: Uint8Array, i: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(i * 4, true);
 const setU32 = (b: Uint8Array, i: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(i * 4, v >>> 0, true);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
 
 export class UnsupportedOverWireless extends Error {}
 
@@ -131,6 +131,7 @@ export class Mk75Wireless implements Mk75Device {
     /** 'combo' = report ID 0x15 receiver; '3632' = report ID 0x13 (has battery + reset); 'g5wired' = USB cable. */
     readonly flavour: 'combo' | '3632' | 'g5wired',
     private ops: LayoutBOps = WIRELESS_OPS,
+    private delayScale = 1,
   ) {
     this.kind = flavour === 'g5wired' ? 'wired' : 'wireless';
     this.connection = flavour === 'g5wired' ? 'usb' : 'wireless';
@@ -141,6 +142,10 @@ export class Mk75Wireless implements Mk75Device {
       close: () => link.close(),
       owns: link.io.owns ? (d) => link.io.owns!(d) : undefined,
     };
+  }
+
+  private wait(ms: number) {
+    return sleep(ms * this.delayScale);
   }
 
   /** Online query (cmd 0x07). Combo: byte0 = keyboard connected to the receiver. */
@@ -157,7 +162,7 @@ export class Mk75Wireless implements Mk75Device {
       signed = r[0x7e] === 0x5a && r[0x7f] === 0xa5;
       // A sleeping keyboard keeps 5A A5 but zeroes the rest (no FF FF at 0x38); writing that back wipes the config.
       if (signed && r[0x38] === 0xff && r[0x39] === 0xff) return r;
-      await sleep(100);
+      await this.wait(100);
     }
     throw new Error(
       signed
@@ -166,8 +171,7 @@ export class Mk75Wireless implements Mk75Device {
     );
   }
 
-  async readProfile(): Promise<Uint8Array> {
-    const raw = await this.readLedRaw();
+  private decodeProfile(raw: Uint8Array): Uint8Array {
     const p = new Uint8Array(PROFILE_LEN);
     p[0x04] = raw[0x09];
     p[0x05] = raw[0x0a];
@@ -180,6 +184,11 @@ export class Mk75Wireless implements Mk75Device {
       p[0x16 + 2 * i] = this.colour(b & 0x0f);
       p[0x17 + 2 * i] = (b & 0xf0) | bright;
     }
+    return p;
+  }
+
+  async readProfile(): Promise<Uint8Array> {
+    const p = this.decodeProfile(await this.readLedRaw());
     this.ledView = p;
     return new Uint8Array(p);
   }
@@ -197,7 +206,7 @@ export class Mk75Wireless implements Mk75Device {
   private async writeProfileNow(p: Uint8Array): Promise<void> {
     // Vendor: read the live block first, patch, write back.
     const raw = await this.readLedRaw();
-    const prev = this.ledView ?? (await this.readProfile());
+    const prev = this.ledView ?? this.decodeProfile(raw);
     const changed = (o: number) => p[o] !== prev[o];
     raw[0x09] = p[0x04];
     raw[0x0a] = p[0x05];
@@ -212,7 +221,7 @@ export class Mk75Wireless implements Mk75Device {
     }
     raw[0x7e] = 0x5a;
     raw[0x7f] = 0xa5;
-    await sleep(this.paletteWritten ? 100 : 60); // vendor G5KB ApplySetting: 100 ms after a palette write
+    await this.wait(this.paletteWritten ? 100 : 60); // vendor G5KB ApplySetting: 100 ms after a palette write
     await this.write(this.ops.setLed, 0, raw);
     this.ledView = new Uint8Array(p);
   }
@@ -220,6 +229,11 @@ export class Mk75Wireless implements Mk75Device {
   // ---------------------------------------------------------------- settings outside the wired profile
   onRawInput(cb: (reportId: number, data: Uint8Array) => void): (() => void) | null {
     return this.link.onUnsolicited?.(cb) ?? null;
+  }
+
+  /** Raw 128-byte layout-B `led` block, unchanged, without touching adapter caches. Waits for any write in progress. */
+  readLedBlock(): Promise<Uint8Array> {
+    return this.exclusive(async () => new Uint8Array(await this.readLedRaw()));
   }
 
   /** All readable blocks, unchanged, without touching the adapter's caches. Waits for any write in progress. */
@@ -251,7 +265,7 @@ export class Mk75Wireless implements Mk75Device {
       if (s.knob !== 0 && s.knob !== 1) throw new RangeError('Knob mode must be 0 or 1');
       raw[0x1a] = s.knob;
     }
-    await sleep(60);
+    await this.wait(60);
     await this.write(this.ops.setLed, 0, raw);
   }
 
@@ -274,7 +288,7 @@ export class Mk75Wireless implements Mk75Device {
       if (!fields.length) return;
       const raw = await this.readLedRaw();
       for (const k of fields) raw[SIDE_LIGHT_FIELDS[k].at] = s[k]!;
-      await sleep(60);
+      await this.wait(60);
       await this.write(this.ops.setLed, 0, raw);
     });
   }
@@ -324,7 +338,7 @@ export class Mk75Wireless implements Mk75Device {
     const raw = await this.encodeLayer(layer, m);
     await this.write(this.ops.setMatrix, layer, raw);
     this.layers.set(layer, { raw, view: new Uint8Array(m) });
-    await sleep(50);
+    await this.wait(50);
   }
 
   readKeyMatrix(): Promise<Uint8Array> {
@@ -379,7 +393,7 @@ export class Mk75Wireless implements Mk75Device {
     restorePaletteTail(buf);
     buf[0x1fa] = 0x5a;
     buf[0x1fb] = 0xa5;
-    await sleep(120);
+    await this.wait(120);
     await this.write(this.ops.setPalette, 0, buf);
     this.paletteRaw = buf;
     this.paletteWritten = true;
@@ -411,7 +425,7 @@ export class Mk75Wireless implements Mk75Device {
     } else {
       for (const p of pages) await this.write(WCmd.SetMacro, p.sub, p.data);
     }
-    await sleep(50);
+    await this.wait(50);
   }
 
   /** No model command over 2.4 GHz, but the palette holds a copy of the id at byte 483 (issues #29, #31). */

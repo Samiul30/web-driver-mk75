@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import issue31 from '../protocol/fixtures/issue31-wireless.json';
 import { MK75_KEYS } from '../device/mk75Layout';
 import { encodeAction, getKeyCode, setKeyCode } from '../protocol/keycodes';
 import { parseProfile, patchProfile } from '../protocol/lighting';
@@ -9,9 +10,12 @@ import { MockWirelessIO } from '../protocol/wireless/mockWireless';
 import { Mk75Wireless } from '../protocol/wireless/mk75Wireless';
 import { applyProfile, captureProfile, readSideLightsFor } from './applyProfile';
 import { macroStore } from './macroStore';
+import { loadPerKey, savePerKey } from './perKeyStore';
 import { validateProfile } from './profileStore';
 import { withMacroCodes } from './saveKeys';
 import type { DeviceSnapshot } from './useDevice';
+
+const fastWireless = { pace: 0, livePace: 0, ackMs: 30, readMs: 30, gapMs: 10, retryMs: 0 };
 
 const read = async (d: { readProfile(): Promise<Uint8Array>; readKeyMatrix(): Promise<Uint8Array>; readRgbTable(): Promise<Uint8Array> }): Promise<DeviceSnapshot> => ({
   profile: await d.readProfile(),
@@ -22,7 +26,7 @@ const read = async (d: { readProfile(): Promise<Uint8Array>; readKeyMatrix(): Pr
 describe('profiles', () => {
   it('apply restores a changed keyboard, and re-applying writes nothing', async () => {
     macroStore.replaceAll({ macros: [], assignments: {} });
-    const mock = new MockMk75();
+    const mock = new MockMk75(0);
     const dev = new Mk75(mock, { readDelayMs: 0, writeDelayMs: 0 });
     let snap = await read(dev);
     const work = captureProfile('Work', snap);
@@ -46,9 +50,38 @@ describe('profiles', () => {
     expect(mock.writes.length).toBe(before);
   });
 
+  it('reads back only the blocks that were actually written', async () => {
+    macroStore.replaceAll({ macros: [], assignments: {} });
+    const dev = new Mk75(new MockMk75(), { readDelayMs: 0, writeDelayMs: 0 });
+    const snap = await read(dev);
+    const work = captureProfile('Work', snap);
+
+    const readProfile = vi.spyOn(dev, 'readProfile');
+    const readKeyMatrix = vi.spyOn(dev, 'readKeyMatrix');
+    const readRgbTable = vi.spyOn(dev, 'readRgbTable');
+
+    const same = await applyProfile(dev, snap, work);
+    expect(same.wrote).toEqual([]);
+    expect(readProfile).not.toHaveBeenCalled();
+    expect(readKeyMatrix).not.toHaveBeenCalled();
+    expect(readRgbTable).not.toHaveBeenCalled();
+
+    const st = parseProfile(snap.profile);
+    st.activeIndex = 1;
+    const lightingOnly = captureProfile('Respire', { ...snap, profile: patchProfile(snap.profile, st) });
+    const res = await applyProfile(dev, snap, lightingOnly);
+    expect(res.wrote).toEqual(['lighting']);
+    expect(readProfile).toHaveBeenCalledTimes(1);
+    expect(readKeyMatrix).not.toHaveBeenCalled();
+    expect(readRgbTable).not.toHaveBeenCalled();
+    expect(parseProfile(res.snap.profile).activeIndex).toBe(1);
+    expect(res.snap.matrix).toBe(snap.matrix);
+    expect(res.snap.rgbTable).toBe(snap.rgbTable);
+  });
+
   it('skips macros over wireless but applies the rest', async () => {
-    const io = new MockWirelessIO();
-    const dev = new Mk75Wireless(new WirelessLink(io, 0x15, undefined, { pace: 0, livePace: 0, ackMs: 300, readMs: 300 }), 'combo');
+    const io = new MockWirelessIO(0);
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x15, undefined, fastWireless), 'combo', undefined, 0);
     dev.setLiveLeds(MK75_KEYS.map((k) => k.index));
     const snap = await read(dev);
     const p = captureProfile('Wireless', snap);
@@ -63,8 +96,8 @@ describe('profiles', () => {
   });
 
   it('a cable profile with macro keys still applies over wireless', async () => {
-    const io = new MockWirelessIO();
-    const dev = new Mk75Wireless(new WirelessLink(io, 0x15, undefined, { pace: 0, livePace: 0, ackMs: 300, readMs: 300 }), 'combo');
+    const io = new MockWirelessIO(0);
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x15, undefined, fastWireless), 'combo', undefined, 0);
     const snap = await read(dev);
     const p = captureProfile('Cable', snap);
     p.keyMatrix = [...setKeyCode(snap.matrix, 46, 0x00010010)].map((b) => b.toString(16).padStart(2, '0')).join(''); // macro ref on M (index 46)
@@ -76,8 +109,8 @@ describe('profiles', () => {
 
   it('saves and restores the side lights; re-applying or an older profile leaves them alone', async () => {
     macroStore.replaceAll({ macros: [], assignments: {} });
-    const io = new MockWirelessIO();
-    const dev = new Mk75Wireless(new WirelessLink(io, 0x13, undefined, { pace: 0, livePace: 0, ackMs: 300, readMs: 300 }), '3632');
+    const io = new MockWirelessIO(0);
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x13, undefined, fastWireless), '3632', undefined, 0);
     const snap = await read(dev);
     const p = captureProfile('Side', snap, undefined, undefined, await readSideLightsFor(dev));
     expect(p.sideLights).toEqual({ mode: 3, colour: 0, brightness: 4, speed: 4 });
@@ -101,7 +134,7 @@ describe('profiles', () => {
   });
 
   it('a profile with side lights skips them on a board without them', async () => {
-    const dev = new Mk75(new MockMk75(), { readDelayMs: 0, writeDelayMs: 0 });
+    const dev = new Mk75(new MockMk75(0), { readDelayMs: 0, writeDelayMs: 0 });
     const snap = await read(dev);
     const p = captureProfile('Old board', snap, undefined, undefined, { mode: 3, colour: 2 });
     const res = await applyProfile(dev, snap, p);
@@ -127,8 +160,8 @@ describe('profiles', () => {
   });
 
   it('a 0x15 receiver saves key maps without touching macros', async () => {
-    const io = new MockWirelessIO();
-    const dev = new Mk75Wireless(new WirelessLink(io, 0x15, undefined, { pace: 0, livePace: 0, ackMs: 200, readMs: 200 }), 'combo');
+    const io = new MockWirelessIO(0);
+    const dev = new Mk75Wireless(new WirelessLink(io, 0x15, undefined, fastWireless), 'combo', undefined, 0);
     macroStore.replaceAll({ macros: [{ id: 'm', name: 'M', events: [{ usage: 4, down: true, delay: 5 }] }], assignments: { 9: { macroId: 'm', mode: 1 } } });
     const snap = await read(dev);
     const { matrix, plan } = withMacroCodes(setKeyCode(snap.matrix, 3, encodeAction({ kind: 'key', usage: 5, mods: 0 })), dev.caps.macros, snap.matrix);
@@ -136,5 +169,49 @@ describe('profiles', () => {
     expect(getKeyCode(matrix, 9)).toBe(getKeyCode(snap.matrix, 9)); // macro key keeps the keyboard's code
     await dev.writeKeyMatrix(matrix);
     macroStore.replaceAll({ macros: [], assignments: {} });
+  });
+
+  it('rejects cross-family profiles before any device writes or browser store changes', async () => {
+    const mock = new MockMk75();
+    const classicDev = new Mk75(mock, { readDelayMs: 0, writeDelayMs: 0 });
+    const classicSnap = await read(classicDev);
+    const io = new MockWirelessIO();
+    const wlDev = new Mk75Wireless(new WirelessLink(io, 0x13, undefined, { pace: 0, livePace: 0, ackMs: 300, readMs: 300 }), '3632');
+    const wlSnap = await read(wlDev);
+    const beforePalette = new Uint8Array(io.palette);
+    const beforeLed = new Uint8Array(io.led);
+    const beforeLayer = new Uint8Array(io.layers[0]);
+
+    macroStore.replaceAll({ macros: [{ id: 'keep', name: 'Keep', events: [] }], assignments: {} });
+    savePerKey({ 0: [1, 2, 3] });
+    const savedMacros = structuredClone(macroStore.get());
+    const savedPerKey = structuredClone(loadPerKey());
+
+    const layoutBProfile = {
+      ...captureProfile('Layout B', classicSnap),
+      profile: issue31.snapshot.profile,
+      keyMatrix: issue31.snapshot.keyMatrix,
+      rgbTable: issue31.snapshot.rgbTable,
+      perKey: { 1: [9, 9, 9] as [number, number, number] },
+      macros: { macros: [], assignments: {} },
+    };
+    await expect(applyProfile(classicDev, classicSnap, layoutBProfile)).rejects.toThrow(/slot 59/);
+    expect(mock.writes).toEqual([]);
+    expect(macroStore.get()).toEqual(savedMacros);
+    expect(loadPerKey()).toEqual(savedPerKey);
+
+    const classicProfile = {
+      ...captureProfile('Classic', classicSnap),
+      perKey: { 2: [8, 8, 8] as [number, number, number] },
+      macros: { macros: [], assignments: {} },
+    };
+    await expect(applyProfile(wlDev, wlSnap, classicProfile)).rejects.toThrow();
+    expect(io.palette).toEqual(beforePalette);
+    expect(io.led).toEqual(beforeLed);
+    expect(io.layers[0]).toEqual(beforeLayer);
+    expect(macroStore.get()).toEqual(savedMacros);
+    expect(loadPerKey()).toEqual(savedPerKey);
+    macroStore.replaceAll({ macros: [], assignments: {} });
+    savePerKey({});
   });
 });

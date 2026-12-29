@@ -59,7 +59,10 @@ export async function openMk75(picked: HIDDevice[], opts: ConnectOptions = {}): 
   const dev = new Mk75Wireless(link, wl.reportId === 0x15 ? 'combo' : '3632');
   dev.setLiveLeds(MK75_KEYS.map((k) => k.index));
   dev.connection = wirelessConnection(wl.dev.vendorId, wl.dev.productId);
-  if (!(await dev.online().catch(() => true))) {
+  // 0x07 asks a 2.4 GHz receiver whether the keyboard is paired and awake; over Bluetooth the HID device
+  // is the keyboard itself and ignores 0x07 (0/30 replies in issue #50, wasting ~3.3 s per connect).
+  if (dev.connection !== 'bluetooth' && !(await dev.online().catch(() => true))) {
+    await dev.transport.close().catch(() => undefined);
     throw new Error('The receiver is connected but the keyboard is not. Wake it with a key press, or pair it (switch to 2.4G, hold Fn+` for 3 s).');
   }
   return dev;

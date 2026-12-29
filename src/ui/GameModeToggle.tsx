@@ -5,24 +5,26 @@ import { gameModeStore, turnGameModeOff, turnGameModeOn, useGameModeStatus } fro
 import type { DeviceApi } from './useDevice';
 
 export function GameModeToggle({ api, onSetup }: { api: DeviceApi; onSetup: () => void }) {
-  const { status, setup, active, activeName } = useGameModeStatus(api);
+  const { status, setup, active, activeName, blocked } = useGameModeStatus(api);
   const on = status !== 'off';
-  // A record none of whose changes are on the keyboard any more (restored elsewhere, a backup, another browser's
-  // edits) is stale: forget it once the keyboard has been read.
+  // A verified record none of whose changes are on the keyboard any more (restored elsewhere, a backup, another
+  // browser's edits) is stale: forget it once the keyboard has been read. An unverifiable record (foreign
+  // reconnect, reload, legacy record without a binding) is never auto-cleared or written: it is preserved
+  // until the user forgets it explicitly on the Game mode page or imports a backup.
   useEffect(() => {
-    if (active && api.snap && status === 'off' && !api.busy) gameModeStore.clearRecord();
-  }, [active, api.snap, status, api.busy]);
+    if (active && !blocked && api.snap && status === 'off' && !api.busy) gameModeStore.clearRecord();
+  }, [active, blocked, api.snap, status, api.busy]);
   const name = on ? (activeName ?? setup.name) : setup.name;
   return (
     <span className="split">
       <button
         className={on ? 'primary' : ''}
         aria-pressed={on}
-        disabled={!!api.busy || !api.snap}
-        onClick={() => void (on ? turnGameModeOff(api) : turnGameModeOn(api))}
-        title={on ? `Game mode is on (${name}). Click to put everything back.` : `Turn on game mode "${name}": ${describeSetup(setup)}`}
+        disabled={!!api.busy || (!blocked && !api.snap)}
+        onClick={() => (blocked ? onSetup() : void (on ? turnGameModeOff(api) : turnGameModeOn(api)))}
+        title={blocked ? 'Saved game mode undo record needs review — click to open Game mode' : on ? `Game mode is on (${name}). Click to put everything back.` : `Turn on game mode "${name}": ${describeSetup(setup)}`}
       >
-        Game mode{on ? ' on' : ''}
+        {blocked ? 'Undo saved' : `Game mode${on ? ' on' : ''}`}
       </button>
       <button className={on ? 'primary' : ''} onClick={onSetup} title="Game mode setups" aria-label="Game mode setups">
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

@@ -19,10 +19,33 @@ import { vkToHid } from '../protocol/vk';
 import { LAYOUTS, layoutActions, type LayoutTweaks } from '../protocol/layouts';
 import { Keyboard } from './Keyboard';
 import { REPEAT_LABELS, STORE_REPEAT_LABELS } from './MacrosTab';
+import { useGameModeStatus } from './gameModeStore';
+import {
+  applyKeymapProfile,
+  captureKeymapProfile,
+  countRemappedKeys,
+  keymapProfileMatrix,
+  keymapProfileStore,
+  useKeymapProfiles,
+  validateKeymapProfile,
+  type KeymapProfile,
+} from './keymapProfileStore';
 import { macroStore, useMacros } from './macroStore';
 import { fromHex, toHex } from './profileStore';
 import { saveKeysAndMacros, withMacroCodes } from './saveKeys';
 import type { DeviceApi } from './useDevice';
+
+const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+function downloadJson(name: string, data: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'keymap';
 
 function defaultAction(index: number): KeyAction | null {
   const k = MK75_KEYS.find((x) => x.index === index);
@@ -53,10 +76,17 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   const [mods, setMods] = useState(0);
   const [keySel, setKeySel] = useState('');
   const macros = useMacros();
+  const { profiles: keymapProfiles, activeId: activeKeymapId } = useKeymapProfiles();
+  const gm = useGameModeStatus(api);
   const [macroSel, setMacroSel] = useState('');
   const [macroMode, setMacroMode] = useState<number>(1);
-  // Assignments as they were when the tab opened, so "Revert all" can restore them too.
-  const [savedAssignments] = useState(() => macroStore.get().assignments);
+  // Assignments as they were when the tab opened or last saved/switched, so "Revert all" can restore them too.
+  const [savedAssignments, setSavedAssignments] = useState(() => macroStore.get().assignments);
+  const [profileName, setProfileName] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const importFile = useRef<HTMLInputElement>(null);
   const [layoutId, setLayoutId] = useState('qwerty');
   const [tweaks, setTweaks] = useState<LayoutTweaks>({});
   const [layer, setLayer] = useState<0 | 1>(0);
@@ -141,7 +171,82 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
           setFnBase(await dev.readFnLayer!());
           api.push({ dir: 'info', text: `Fn layer saved (${changed.size} key${changed.size > 1 ? 's' : ''})` });
         })
-      : api.run('Saving key mapping', () => saveKeysAndMacros(api, matrix));
+      : api.run('Saving key mapping', async () => {
+          await saveKeysAndMacros(api, matrix);
+          setSavedAssignments(macroStore.get().assignments);
+        });
+
+  const profileDiffers = (p: KeymapProfile): boolean => {
+    try {
+      if (!eq(keymapProfileMatrix(p, dev.caps.macros, snap.matrix, macros).matrix, snap.matrix)) return true;
+    } catch {
+      return true;
+    }
+    if (p.fnLayer && fnBase && !eq(fromHex(p.fnLayer), fnBase)) return true;
+    return false;
+  };
+
+  const currentBaseMatrix = layer === 0 ? matrix : snap.matrix;
+  const currentFnLayer = layer === 1 ? matrix : fnBase;
+
+  const saveNewProfile = () => {
+    const n = profileName.trim() || `Keymap ${keymapProfiles.length + 1}`;
+    const p = captureKeymapProfile(n, currentBaseMatrix, undefined, undefined, currentFnLayer, macros);
+    keymapProfileStore.upsert(p);
+    if (!profileDiffers(p)) keymapProfileStore.setActive(p.id);
+    setProfileName('');
+    api.push({ dir: 'info', text: `Saved keymap profile "${n}"` });
+  };
+
+  const updateProfile = (p: KeymapProfile) => {
+    const updated = captureKeymapProfile(p.name, currentBaseMatrix, p.id, p.created, currentFnLayer ?? (p.fnLayer ? fromHex(p.fnLayer) : null), macros);
+    keymapProfileStore.upsert(updated);
+    if (!profileDiffers(updated)) keymapProfileStore.setActive(updated.id);
+    api.push({ dir: 'info', text: `Updated keymap profile "${p.name}"` });
+  };
+
+  const switchProfile = (p: KeymapProfile) => {
+    if (changed.size > 0 && !confirm(`Discard ${changed.size} unsaved key mapping change${changed.size > 1 ? 's' : ''} and switch to "${p.name}"?`)) {
+      return;
+    }
+    void api.run(`Switching keymap to "${p.name}"`, async () => {
+      const res = await applyKeymapProfile(dev, snap, p, (s) => api.push({ dir: 'info', text: `${p.name}: ${s}…` }));
+      api.setSnap(res.snap);
+      if (res.fnLayer) setFnBase(res.fnLayer);
+      setSavedAssignments(macroStore.get().assignments);
+      keymapProfileStore.setActive(p.id);
+      if (layer === 0) setMatrix(res.snap.matrix);
+      else setMatrix(res.fnLayer ?? fnBase);
+      api.push({
+        dir: 'info',
+        text: `Keymap "${p.name}": ${res.wrote.length ? `wrote ${res.wrote.join(', ')}` : 'already up to date, nothing written'}${
+          res.skipped.length ? `; skipped ${res.skipped.join(', ')}` : ''
+        }`,
+      });
+    });
+  };
+
+  const duplicateProfile = (p: KeymapProfile) => {
+    const now = new Date().toISOString();
+    keymapProfileStore.upsert({ ...structuredClone(p), id: Math.random().toString(36).slice(2, 10), name: `${p.name} copy`, created: now, updated: now });
+  };
+
+  const onImportProfiles = async (f: File | undefined) => {
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const list = (Array.isArray(data?.profiles) ? data.profiles : [data]).map(validateKeymapProfile);
+      const existing = new Set(keymapProfileStore.get().profiles.map((p) => p.id));
+      for (const p of list) {
+        keymapProfileStore.upsert(existing.has(p.id) ? { ...p, id: Math.random().toString(36).slice(2, 10) } : p);
+      }
+      api.push({ dir: 'info', text: `Imported ${list.length} keymap profile${list.length > 1 ? 's' : ''}` });
+    } catch (e) {
+      api.setError(`Import failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      if (importFile.current) importFile.current.value = '';
+    }
+  };
 
   const switchLayer = (l: 0 | 1) =>
     l === 0
@@ -171,6 +276,117 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
 
   return (
     <div className="stack">
+      <section className="card">
+        <header className="card-h">
+          <h2>Keymap profiles</h2>
+          <span className="muted small">
+            {keymapProfiles.length} saved · switches keys only, keeps lighting
+          </span>
+        </header>
+        {gm.blocked && (
+          <p className="banner busy">
+            A saved Game Mode undo record can’t be verified for this connection. Check your keyboard settings before saving or switching keymap profiles.
+          </p>
+        )}
+        {gm.status !== 'off' && !gm.blocked && (
+          <p className="banner busy">
+            Game mode is on. Saving a keymap profile now will include its temporary key changes; turn Game mode off first to save your normal layout.
+          </p>
+        )}
+        {keymapProfiles.length > 0 && (
+          <div className="profile-list">
+            {keymapProfiles.map((p) => {
+              const differs = profileDiffers(p);
+              const active = p.id === activeKeymapId && !differs;
+              const remapped = countRemappedKeys(fromHex(p.keyMatrix));
+              const nMacros = Object.keys(p.macros.assignments).length;
+              return (
+                <div key={p.id} className={`profile-item${active ? ' on' : ''}`}>
+                  <div className="profile-main">
+                    {renamingId === p.id ? (
+                      <input
+                        className="name-input"
+                        autoFocus
+                        value={renameText}
+                        onChange={(e) => setRenameText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && renameText.trim()) {
+                            keymapProfileStore.upsert({ ...p, name: renameText.trim(), updated: new Date().toISOString() });
+                            setRenamingId(null);
+                          }
+                          if (e.key === 'Escape') setRenamingId(null);
+                        }}
+                        onBlur={() => setRenamingId(null)}
+                        aria-label="Keymap profile name"
+                      />
+                    ) : (
+                      <b>
+                        {p.name}
+                        {active && <span className="pill ok small-pill">on keyboard</span>}
+                      </b>
+                    )}
+                    <span className="muted small">
+                      {remapped ? `${remapped} remapped key${remapped > 1 ? 's' : ''}` : 'Factory QWERTY'}
+                      {nMacros ? ` · ${nMacros} macro key${nMacros > 1 ? 's' : ''}` : ''}
+                      {p.fnLayer ? ' · Fn layer' : ''} · {differs ? 'will change keys' : 'matches the keyboard'}
+                    </span>
+                  </div>
+                  <div className="row">
+                    <button className={active ? '' : 'primary'} disabled={!!api.busy} onClick={() => switchProfile(p)}>
+                      Switch
+                    </button>
+                    <button disabled={!!api.busy} onClick={() => updateProfile(p)} title="Overwrite this profile with the current key mapping">
+                      Update
+                    </button>
+                    <button onClick={() => { setRenamingId(p.id); setRenameText(p.name); }}>Rename</button>
+                    <button onClick={() => duplicateProfile(p)}>Duplicate</button>
+                    <button onClick={() => downloadJson(`mk75-keymap-${slug(p.name)}.json`, p)}>Export</button>
+                    {confirmDeleteId === p.id ? (
+                      <>
+                        <button
+                          className="danger"
+                          onClick={() => {
+                            keymapProfileStore.remove(p.id);
+                            setConfirmDeleteId(null);
+                          }}
+                        >
+                          Delete
+                        </button>
+                        <button onClick={() => setConfirmDeleteId(null)}>Cancel</button>
+                      </>
+                    ) : (
+                      <button className="danger-link" onClick={() => setConfirmDeleteId(p.id)}>
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <div className="row">
+          <input
+            className="text-input"
+            placeholder={`Keymap ${keymapProfiles.length + 1} (e.g. Coding, Gaming, Mac)`}
+            value={profileName}
+            onChange={(e) => setProfileName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && saveNewProfile()}
+            aria-label="New keymap profile name"
+          />
+          <button className="primary" onClick={saveNewProfile}>
+            Save as profile
+          </button>
+          {keymapProfiles.length > 0 && (
+            <button onClick={() => downloadJson('mk75-keymap-profiles.json', { format: 'mk75-keymap-profiles', version: 1, profiles: keymapProfiles })}>
+              Export all
+            </button>
+          )}
+          <button onClick={() => importFile.current?.click()}>Import…</button>
+          <input ref={importFile} type="file" accept="application/json,.json" hidden onChange={(e) => void onImportProfiles(e.target.files?.[0])} />
+        </div>
+      </section>
+
       <section className="card">
         <header className="card-h">
           <h2>Key mapping ({layer === 1 ? 'Fn layer' : 'base layer'})</h2>

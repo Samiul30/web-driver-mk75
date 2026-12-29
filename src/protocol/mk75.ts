@@ -21,6 +21,14 @@ export const DATA_FRAME_LEN = 0x407; // 1031 bytes, excluding report ID
 export const DATA_HEADER_LEN = 7;
 export const PAGE_LEN = 0x400; // 1024-byte payload pages
 
+// Classic (CDev916KB) boards only: the firmware owns the physical Fn binding, keyinfo-encoded
+// as 0x00000020 at matrix slot 59 (spec_macro_layers.md). No tracked classic hardware capture
+// confirms the word on the wire yet; IC2481 boards (slot 59 = 0x0000000d, issues #29/#31/#35)
+// are routed to Mk75G5Wired by report size and never reach this class. readBlock requires the
+// word to tell a real keymap reply from a blank or stale one before any read-modify-write.
+export const CLASSIC_FN_SLOT = 59;
+export const CLASSIC_FN_CODE = 0x00000020;
+
 export const PROFILE_LEN = 254;
 
 /** Opcodes as observed in OemDrv.exe. Read variants are `op | 0x80`. */
@@ -39,7 +47,14 @@ export const OP_MACRO = 0x05;
 export const OP_LED_MATRIX = 0x09;
 export const LED_MATRIX_PAGES = [0xbc, 0xc0] as const;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
+
+function hasClassicFnCode(data: Uint8Array): boolean {
+  return (
+    data.length >= (CLASSIC_FN_SLOT + 1) * 4 &&
+    new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(CLASSIC_FN_SLOT * 4, true) === CLASSIC_FN_CODE
+  );
+}
 
 export class ProtocolError extends Error {}
 
@@ -118,13 +133,24 @@ export class Mk75 implements Mk75Device {
     const readOp = op | 0x80;
     for (let attempt = 0; attempt < 3; attempt++) {
       await this.send(REPORT_CMD, Uint8Array.of(readOp, sub, 0, 0, 0, 0));
-      await sleep(this.readDelay + attempt * 30);
+      await sleep(this.readDelay > 0 ? this.readDelay + attempt * 30 : 0);
       let reply = await this.receive(REPORT_DATA);
       // Some platforms keep the report ID on a reply that isn't exactly the descriptor size (see g5Wired.ts).
-      if (reply[0] === REPORT_DATA && reply[1] === readOp) reply = reply.subarray(1);
+      if (reply[0] === REPORT_DATA && (reply[1] === readOp || (!requireEcho && reply.length === DATA_HEADER_LEN + len + 1))) {
+        reply = reply.subarray(1);
+      }
       // A short block would be zero-padded and written back on the next save: retry instead.
       if (reply.length < DATA_HEADER_LEN + len) continue;
-      if (!requireEcho || reply[0] === readOp) return reply.slice(DATA_HEADER_LEN, DATA_HEADER_LEN + len);
+      const payload = reply.slice(DATA_HEADER_LEN, DATA_HEADER_LEN + len);
+      if (requireEcho) {
+        if (reply[0] === readOp) return payload;
+      } else if (
+        reply[0] !== (Op.Profile.op | 0x80) &&
+        reply[0] !== (Op.RgbTable.op | 0x80) &&
+        hasClassicFnCode(payload)
+      ) {
+        return payload;
+      }
     }
     throw new ProtocolError(`Device did not answer read 0x${readOp.toString(16)}/0x${sub.toString(16)}`);
   }
@@ -147,11 +173,20 @@ export class Mk75 implements Mk75Device {
     return this.exclusive(() => this.writeBlock(Op.Profile.op, Op.Profile.sub, Op.Profile.flag, data));
   }
 
+  async checkKeyMatrix(data: Uint8Array): Promise<void> {
+    if (data.length !== PAGE_LEN) throw new ProtocolError(`key matrix must be ${PAGE_LEN} bytes`);
+    if (!hasClassicFnCode(data)) {
+      throw new ProtocolError('Key matrix is not compatible with this classic MK75 (missing classic Fn binding at slot 59)');
+    }
+  }
   readKeyMatrix() {
     return this.exclusive(() => this.readBlock(Op.KeyMatrix.op, Op.KeyMatrix.sub, PAGE_LEN, false));
   }
   writeKeyMatrix(data: Uint8Array) {
     if (data.length !== PAGE_LEN) throw new ProtocolError(`key matrix must be ${PAGE_LEN} bytes`);
+    if (!hasClassicFnCode(data)) {
+      throw new ProtocolError('Key matrix is not compatible with this classic MK75 (missing classic Fn binding at slot 59)');
+    }
     return this.exclusive(() => this.writeBlock(Op.KeyMatrix.op, Op.KeyMatrix.sub, Op.KeyMatrix.flag, data));
   }
 
