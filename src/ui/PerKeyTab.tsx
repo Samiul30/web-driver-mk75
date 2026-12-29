@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MK75_KEYS } from '../device/mk75Layout';
 import { buildLedMatrix, CUSTOM_MODE_INDEX, fromHex, hex, parseLedMatrix, parseProfile, patchProfile, type RGB } from '../protocol/lighting';
-import { COLOURWAY_FILLS, colourwayFill, gradient, REGIONS, type GradientDir } from '../protocol/perKeyTools';
+import { COLOURWAY_FILLS, colourwayFill, gradient, mirrorHorizontal, REGIONS, shiftHorizontal, type GradientDir } from '../protocol/perKeyTools';
 import { ImageToKeys } from './ImageToKeys';
 import { Keyboard } from './Keyboard';
 import { liveStore } from './liveStore';
@@ -18,11 +18,14 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
   const [colors, setColors] = useState<Record<number, RGB>>(loadPerKey);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [brush, setBrush] = useState('#00aaff');
-  const [picking, setPicking] = useState(false);
+  const [tool, setTool] = useState<'select' | 'brush' | 'eraser' | 'eyedropper'>('select');
   const [gStops, setGStops] = useState(['#ff0055', '#00c8ff']);
   const [gDir, setGDir] = useState<GradientDir>('horizontal');
   const undo = useRef<Record<number, RGB>[]>([]);
   const redo = useRef<Record<number, RGB>[]>([]);
+  const strokeBefore = useRef<Record<number, RGB> | null>(null);
+  const colorsRef = useRef(colors);
+  colorsRef.current = colors;
   const [, bump] = useState(0);
 
   /** Every edit goes through here so it can be undone. */
@@ -62,13 +65,39 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
     update(next);
   };
   const onSelect = (s: Set<number>) => {
-    if (picking) {
+    if (tool === 'eyedropper') {
       const k = [...s][0];
       if (k !== undefined && colors[k]) setBrush(hex(colors[k]));
-      setPicking(false);
+      setTool('brush');
       return;
     }
     setSel(s);
+  };
+
+  /** Apply brush or eraser directly to one key during a drag without flooding undo history. */
+  const paintStrokeKey = (k: number) => {
+    const cur = colorsRef.current;
+    const next = { ...cur };
+    if (tool === 'eraser') delete next[k];
+    else next[k] = fromHex(brush);
+    colorsRef.current = next;
+    setColors(next);
+  };
+  const onPaintStart = (k: number) => {
+    strokeBefore.current = colorsRef.current;
+    paintStrokeKey(k);
+  };
+  const onPaintEnd = () => {
+    const before = strokeBefore.current;
+    strokeBefore.current = null;
+    if (!before) return;
+    const after = colorsRef.current;
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      undo.current = [...undo.current.slice(-HISTORY_MAX + 1), before];
+      redo.current = [];
+      savePerKey(after);
+      bump((n) => n + 1);
+    }
   };
 
   const apply = () =>
@@ -100,24 +129,60 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
         <header className="card-h">
           <h2>Per-key colours</h2>
           <span className="muted">
-            {picking ? 'Click a key to pick its colour' : sel.size ? `${sel.size} selected` : 'Click or drag to select keys. Shift-click adds to the selection.'}
+            {tool === 'eyedropper'
+              ? 'Click a key to pick its colour'
+              : tool === 'brush'
+                ? 'Click or drag across keys to paint directly'
+                : tool === 'eraser'
+                  ? 'Click or drag across keys to erase their colour'
+                  : sel.size
+                    ? `${sel.size} selected`
+                    : 'Click or drag to select keys. Shift-click adds to the selection.'}
           </span>
         </header>
-        <Keyboard multi={!picking} selected={sel} onSelect={onSelect} fill={(k) => (colors[k.index] ? hex(colors[k.index]) : undefined)} />
+        <Keyboard
+          multi={tool === 'select'}
+          selected={tool === 'select' ? sel : new Set()}
+          onSelect={onSelect}
+          onPaintStart={tool === 'brush' || tool === 'eraser' ? onPaintStart : undefined}
+          onPaintMove={tool === 'brush' || tool === 'eraser' ? paintStrokeKey : undefined}
+          onPaintEnd={tool === 'brush' || tool === 'eraser' ? onPaintEnd : undefined}
+          fill={(k) => (colors[k.index] ? hex(colors[k.index]) : undefined)}
+        />
         <div className="toolbar">
+          <div className="seg" role="radiogroup" aria-label="Per-key tool">
+            {(
+              [
+                ['select', 'Select'],
+                ['brush', 'Brush'],
+                ['eraser', 'Eraser'],
+                ['eyedropper', 'Eyedropper'],
+              ] as const
+            ).map(([id, label]) => (
+              <button key={id} role="radio" aria-checked={tool === id} className={tool === id ? 'on' : ''} onClick={() => setTool(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
           <input type="color" value={brush} onChange={(e) => setBrush(e.target.value)} aria-label="Brush colour" />
           {PRESETS.map((p) => (
             <button key={p} className="dot" style={{ background: p }} onClick={() => setBrush(p)} aria-label={`Use ${p}`} />
           ))}
-          <button className={picking ? 'primary' : ''} onClick={() => setPicking(!picking)} title="Pick a colour from a key">
-            Eyedropper
-          </button>
           <span className="sep" />
           <button disabled={!sel.size} onClick={() => paint(brush)}>
             Paint selected
           </button>
-          <button onClick={() => setSel(new Set(ALL))}>Select all</button>
+          <button onClick={() => { setTool('select'); setSel(new Set(ALL)); }}>Select all</button>
           <button onClick={() => paint(brush, ALL)}>Fill all</button>
+          <button onClick={() => update(mirrorHorizontal(colors))} title="Mirror colours left to right">
+            Mirror ↔
+          </button>
+          <button onClick={() => update(shiftHorizontal(colors, -1))} title="Shift colours left by one key">
+            ← Shift
+          </button>
+          <button onClick={() => update(shiftHorizontal(colors, 1))} title="Shift colours right by one key">
+            Shift →
+          </button>
           <button onClick={() => update({})}>Clear</button>
           <span className="sep" />
           <button disabled={!undo.current.length} onClick={() => step(undo, redo)} title="Undo (Ctrl+Z)">

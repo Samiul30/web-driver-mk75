@@ -11,14 +11,19 @@ interface Props {
   /** Called when the knob is clicked (omit to render it as decoration only). */
   onKnob?: () => void;
   knobSelected?: boolean;
+  /** Direct-paint brush/eraser hooks (when set, pointer drag paints touched keys instead of box-selecting). */
+  onPaintStart?: (index: number) => void;
+  onPaintMove?: (index: number) => void;
+  onPaintEnd?: () => void;
 }
 
 const VB = { x: 12, y: 14, w: 614, h: 256 };
 
-/** SVG keyboard drawn from the vendor's KB.ini key rectangles. Drag to box-select when `multi`. */
-export function Keyboard({ selected, onSelect, fill, sublabel, multi, highlight, onKnob, knobSelected }: Props) {
+/** SVG keyboard drawn from the vendor's KB.ini key rectangles. Drag to box-select when `multi`, or paint when `onPaintStart` is set. */
+export function Keyboard({ selected, onSelect, fill, sublabel, multi, highlight, onKnob, knobSelected, onPaintStart, onPaintMove, onPaintEnd }: Props) {
   const svg = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{ x0: number; y0: number; x1: number; y1: number; additive: boolean } | null>(null);
+  const paintRef = useRef<{ active: boolean; last: number | null }>({ active: false, last: null });
   const lassoRef = useRef<SVGRectElement>(null);
 
   const toSvg = (e: React.PointerEvent) => {
@@ -35,6 +40,16 @@ export function Keyboard({ selected, onSelect, fill, sublabel, multi, highlight,
   const onDown = (e: React.PointerEvent) => {
     if ((e.target as Element).closest?.('.knob')) return;
     const p = toSvg(e);
+    if (onPaintStart) {
+      paintRef.current = { active: true, last: null };
+      const k = hit(p.x, p.y, p.x, p.y)[0];
+      if (k !== undefined) {
+        paintRef.current.last = k;
+        onPaintStart(k);
+      }
+      (e.target as Element).setPointerCapture?.(e.pointerId);
+      return;
+    }
     const additive = multi ? e.shiftKey || e.metaKey || e.ctrlKey : false;
     dragRef.current = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, additive };
     if (multi && lassoRef.current) {
@@ -47,6 +62,15 @@ export function Keyboard({ selected, onSelect, fill, sublabel, multi, highlight,
     (e.target as Element).setPointerCapture?.(e.pointerId);
   };
   const onMove = (e: React.PointerEvent) => {
+    if (paintRef.current.active) {
+      const p = toSvg(e);
+      const k = hit(p.x, p.y, p.x, p.y)[0];
+      if (k !== undefined && k !== paintRef.current.last) {
+        paintRef.current.last = k;
+        onPaintMove?.(k);
+      }
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || !multi) return;
     const p = toSvg(e);
@@ -60,6 +84,11 @@ export function Keyboard({ selected, onSelect, fill, sublabel, multi, highlight,
     }
   };
   const onUp = () => {
+    if (paintRef.current.active) {
+      paintRef.current = { active: false, last: null };
+      onPaintEnd?.();
+      return;
+    }
     const drag = dragRef.current;
     if (!drag) return;
     dragRef.current = null;
@@ -77,6 +106,10 @@ export function Keyboard({ selected, onSelect, fill, sublabel, multi, highlight,
     onSelect(next);
   };
   const onCancel = () => {
+    if (paintRef.current.active) {
+      paintRef.current = { active: false, last: null };
+      onPaintEnd?.();
+    }
     dragRef.current = null;
     if (lassoRef.current) lassoRef.current.style.display = 'none';
   };

@@ -74,6 +74,8 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   const { snap, dev } = api;
   const [matrix, setMatrix] = useState<Uint8Array | null>(snap?.matrix ?? null);
   const [sel, setSel] = useState<Set<number>>(new Set());
+  const [knobOpen, setKnobOpen] = useState(false);
+  const [knobMode, setKnobMode] = useState<number | null>(null);
   const [capture, setCapture] = useState(false);
   const [mods, setMods] = useState(0);
   const [keySel, setKeySel] = useState('');
@@ -306,6 +308,32 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
     setMatrix(m);
   }
 
+  const onKnobClick = () => {
+    setSel(new Set());
+    setKnobOpen(true);
+    if (dev?.readSettings && knobMode === null) {
+      void api.run('Reading knob mode', async () => setKnobMode((await dev.readSettings!()).knob));
+    }
+  };
+  const saveKnobMode = (mode: 0 | 1) =>
+    dev?.writeSettings &&
+    api.run('Saving knob mode', async () => {
+      await dev.writeSettings!({ knob: mode });
+      setKnobMode((await dev.readSettings!()).knob);
+      api.push({ dir: 'info', text: `Knob mode set to ${mode === 0 ? 'Volume (media)' : 'Lighting'}` });
+    });
+
+  const undoKey = (idx: number) => {
+    if (!base || !matrix) return;
+    if (layer === 0) {
+      const nextDraft = { ...draftAssignments };
+      if (macros.assignments[idx]) nextDraft[idx] = macros.assignments[idx];
+      else delete nextDraft[idx];
+      setDraftAssignments(nextDraft);
+    }
+    setMatrix(setKeyCode(matrix, idx, getKeyCode(base, idx)));
+  };
+
   return (
     <div className="stack">
       <section className="card">
@@ -426,7 +454,12 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
         </header>
         <Keyboard
           selected={sel}
-          onSelect={setSel}
+          onSelect={(s) => {
+            setKnobOpen(false);
+            setSel(s);
+          }}
+          onKnob={onKnobClick}
+          knobSelected={knobOpen}
           highlight={(k) => changed.has(k.index)}
           sublabel={(k) => {
             if (k.index === FN_INDEX) return undefined;
@@ -520,7 +553,59 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
             Saving macros from here overwrites the keyboard's macro storage, so reassign or reset those keys.
           </p>
         )}
+        {changed.size > 0 && base && (
+          <details className="keymap-diff" open>
+            <summary className="small muted">
+              Pending changes ({changed.size})
+            </summary>
+            <ul className="diff-list small">
+              {[...changed].map((idx) => {
+                const k = MK75_KEYS.find((x) => x.index === idx);
+                const oldAction = decodeAction(getKeyCode(base, idx));
+                const oldLabel = oldAction.kind === 'macro'
+                  ? (macros.assignments[idx] ? macros.macros.find((m) => m.id === macros.assignments[idx].macroId)?.name : undefined) ?? 'Macro'
+                  : describeAction(oldAction);
+                return (
+                  <li key={idx}>
+                    <span>
+                      <b>{k?.label ?? `#${idx}`}</b>: {oldLabel} → <b>{describe(idx)}</b>
+                    </span>
+                    <button className="x-btn" onClick={() => undoKey(idx)} aria-label={`Undo ${k?.label ?? idx}`} title="Undo this key">
+                      ×
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        )}
       </section>
+
+      {knobOpen && (
+        <section className="card">
+          <header className="card-h">
+            <h2>Rotary knob</h2>
+            <button className="x-btn" onClick={() => setKnobOpen(false)} aria-label="Close knob card">
+              ×
+            </button>
+          </header>
+          <p className="muted small">
+            The knob switches between two firmware modes: <b>Volume</b> (turn for volume, press to mute) and <b>Lighting</b> (turn for brightness, press to change effect).
+          </p>
+          {dev.readSettings && dev.writeSettings ? (
+            <div className="row">
+              <button className={knobMode === 0 ? 'primary' : ''} disabled={!!api.busy} onClick={() => saveKnobMode(0)}>
+                Volume (media)
+              </button>
+              <button className={knobMode === 1 ? 'primary' : ''} disabled={!!api.busy} onClick={() => saveKnobMode(1)}>
+                Lighting (brightness / effect)
+              </button>
+            </div>
+          ) : (
+            <p className="hint">On this firmware revision, hold the knob down for 3 seconds on the keyboard to switch modes.</p>
+          )}
+        </section>
+      )}
 
       {key && (
         <section className="card">
