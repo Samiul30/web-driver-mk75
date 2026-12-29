@@ -185,15 +185,19 @@ Key codes are `[type][mods][x][hid]`: key `hid<<24 | mods<<8`, consumer `…|0x0
 (1 left, 2 middle, 3 right, 4 back, 5 forward).
 
 Bluetooth enumerates as `3554:FA07` with the same `0xFF02` collection (report ID `0x13`, CDev3632 framing) and
-answers reads, but loses reply packets (issues #32, #35). Each request delivers about half of its packets, a
-different half every time: 3–7 of 10 for `44`, 16–19 of 35 for `49`, 18–19 of 36 for `41`. Delivered packets arrive
-at most 30 ms apart and a whole reply within about 160 ms. The `07` online query got no reply over Bluetooth.
+answers reads, but loses reply packets (issues #32, #35, #50). Each request delivers about half of its packets:
+3–7 of 10 for `44`, 16–19 of 35 for `49`, 18–20 of 36 for `41`. Delivered packets arrive on ~7.5 ms BLE intervals
+(at most 43 ms apart, whole reply within ~170 ms). The `07` online query gets no reply over Bluetooth (0/30 in issue
+#50), so connect skips it for Bluetooth, and reads `0x49` once before `checkModel()` reuses the cached palette.
 There is no request for a single packet, so `WirelessLink.read` keeps packets across attempts (keyed by index; the
-block doesn't change between them) and continues while attempts bring new ones: at most 20. It stops after 3
-attempts in a row with no packet at all, or after 8 in a row that add nothing once part of the reply has arrived
-(issue #50: the last palette packet came on attempt 9, after three attempts that added nothing). It waits 1 s for the
-first packet and 250 ms for each later one. The vendor makes 3 independent attempts and waits 1 s per packet. In
-issue #35 the palette needed 8 requests, the keymap 6 and the LED block 4.
+block doesn't change between them) and continues while attempts bring new ones: at most 24. It stops after 3
+attempts in a row with no packet at all, or after 16 in a row that add nothing once part of the reply has arrived
+(issue #50: constant-interval retries phase-locked the keyboard's BLE TX buffer and dropped the same indices for
+8–20 requests in a row, while longer quiet gaps recovered them). Partial retries vary their delay and pause longer
+every 3rd no-progress attempt (500–1000 ms), wait 1 s for the first packet and 150 ms between later ones, and drain
+trailing packets briefly when a multi-packet read completes mid-burst so the next command isn't lost. The vendor
+makes 3 independent attempts and waits 1 s per packet. In issue #35 the palette needed 8 requests, the keymap 6 and
+the LED block 4.
 
 ## Not yet decoded / not ported
 

@@ -118,17 +118,25 @@ export function useDevice() {
   const attach = useCallback(
     async (d: Mk75Device, session: SessionKind) => {
       push({ dir: 'info', text: `Connected: ${d.transport.name} (${connectionLabel(d.connection).long})` });
-      const id = await d.checkModel();
-      setModelId(id);
-      if (id && !(id[0] === 0x03 && id[5] === 0xc6)) push({ dir: 'error', text: 'Model id differs from the MK75 (03 00 00 00 00 C6)' });
-      const profile = await d.readProfile();
-      const matrix = await d.readKeyMatrix();
-      const rgbTable = await d.readRgbTable();
-      setDev(d);
-      setSnap({ profile, matrix, rgbTable });
-      writeSession(session);
-      // Dev-only test hook (stripped from production builds).
-      if (import.meta.env.DEV) (window as unknown as { __mk75?: unknown }).__mk75 = { dev: d };
+      try {
+        const profile = await d.readProfile();
+        const matrix = await d.readKeyMatrix();
+        const rgbTable = await d.readRgbTable();
+        // Read the palette before checkModel(): over wireless/Bluetooth, checkModel() reads the model id copy
+        // from the cached palette instead of running a second 35-packet 0x49 transfer (issue #50).
+        const id = await d.checkModel();
+        setModelId(id);
+        if (id && !(id[0] === 0x03 && id[5] === 0xc6)) push({ dir: 'error', text: 'Model id differs from the MK75 (03 00 00 00 00 C6)' });
+        setDev(d);
+        setSnap({ profile, matrix, rgbTable });
+        writeSession(session);
+        // Dev-only test hook (stripped from production builds).
+        if (import.meta.env.DEV) (window as unknown as { __mk75?: unknown }).__mk75 = { dev: d };
+      } catch (e) {
+        // Close the HID handle on a failed connect so listeners don't leak and the next Connect reopens cleanly.
+        await d.transport.close().catch(() => undefined);
+        throw e;
+      }
     },
     [push],
   );
