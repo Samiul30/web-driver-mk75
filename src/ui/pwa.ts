@@ -1,5 +1,6 @@
 /** Installable-app support: service worker registration, install prompt and update notice. */
 import { useSyncExternalStore } from 'react';
+import { dirtyStore } from './dirtyStore';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -72,6 +73,7 @@ export function usePwa() {
       emit();
     },
     applyUpdate() {
+      dirtyStore.bypassUnload();
       waiting?.postMessage('skipWaiting');
     },
   };

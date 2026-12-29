@@ -14,7 +14,6 @@ Table columns: # · Feature · Group · Priority · Effort · Needs hardware?. E
 
 | # | Feature | Group | Priority | Effort | Needs hardware? |
 |---|---|---|---|---|---|
-| [06](06-offline-workspace-and-unsaved-guard.md) | Offline workspace for browser-stored tabs and unsaved-changes guard across tabs | App / UX | P1 | S | No |
 | [07](07-perkey-brush-and-visual-previews.md) | Per-key direct-paint brush mode, animated side-light preview, clickable knob, keymap diff summary | Lighting / UX | P2 | S | No |
 | [08](08-tap-hold-and-mouse-extras.md) | Layout B Tap/Hold layer (layer 3) + threshold (`0x16`) and extra mouse actions (scroll, double/triple click) | Protocol / Keys | P2 | M | Yes |
 | [09](09-desktop-tray-and-app-switching.md) | Desktop tray app: per-app profile/Game mode switching, rich tray menu + battery tooltip, live auto-resume (needs 02), smarter HID selection | Desktop app | P2 | M | Verify only |

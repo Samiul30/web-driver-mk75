@@ -5,6 +5,7 @@ import { BatteryIcon } from './BatteryIcon';
 import { batteryStore, useBatteryState } from './batteryStore';
 import { formatAgo } from '../protocol/batteryStats';
 import { useNow } from './useNow';
+import { useDirtyGuard } from './dirtyStore';
 import type { DeviceApi } from './useDevice';
 
 /** Sleep timer: profile[0x11] = 0xFF (off) or seconds/30 (vendor default SleepUI/SleepHW tables). */
@@ -73,9 +74,9 @@ export function DeviceTab({ api, battery, onOpenBattery }: { api: DeviceApi; bat
       setDraft(s);
     });
   }, [dev]);
-  if (!snap || !dev) return null;
-
   const settingsChanged = !!settings && !!draft && (draft.debounce !== settings.debounce || draft.knob !== settings.knob);
+  useDirtyGuard('Device', !!dev && (sleep !== current || settingsChanged));
+  if (!snap || !dev) return null;
   const saveSettings = () =>
     api.run('Saving keyboard settings', async () => {
       await dev.writeSettings!(draft!);

@@ -55,8 +55,6 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  if (!snap || !dev) return null;
-
   const targets = () => (sel.size ? [...sel] : ALL);
   const paint = (c: string, keys: Iterable<number> = sel) => {
     const next = { ...colors };
@@ -74,6 +72,8 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
   };
 
   const apply = () =>
+    dev &&
+    snap &&
     api.run('Saving per-key colours', async () => {
       liveStore.stopSilently();
       const map = new Map<number, RGB>(Object.entries(colors).map(([k, v]) => [Number(k), v]));
@@ -86,7 +86,7 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
     });
 
   const readFromKeyboard = () =>
-    dev.readLedMatrix &&
+    dev?.readLedMatrix &&
     api.run('Reading per-key colours', async () => {
       const raw = await dev.readLedMatrix!();
       const readColors = parseLedMatrix(raw);
@@ -178,10 +178,10 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
         </div>
 
         <div className="actions">
-          <button className="primary" disabled={!!api.busy} onClick={apply}>
+          <button className="primary" disabled={!dev || !snap || !!api.busy} onClick={apply} title={!dev ? 'Connect your MK75 to save' : undefined}>
             Save to keyboard &amp; activate Self-define
           </button>
-          {dev.readLedMatrix && (
+          {dev?.readLedMatrix && (
             <button disabled={!!api.busy} onClick={readFromKeyboard} title="Read the Self-define colours currently stored in the keyboard">
               Read from keyboard
             </button>

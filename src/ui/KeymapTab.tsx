@@ -19,6 +19,7 @@ import { vkToHid } from '../protocol/vk';
 import { LAYOUTS, layoutActions, type LayoutTweaks } from '../protocol/layouts';
 import type { MacroAssignment } from '../protocol/macro';
 import { Keyboard } from './Keyboard';
+import { useDirtyGuard } from './dirtyStore';
 import { REPEAT_LABELS, STORE_REPEAT_LABELS } from './MacrosTab';
 import { useGameModeStatus } from './gameModeStore';
 import {
@@ -113,6 +114,8 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
     }
     return set;
   }, [base, matrix, layer, draftAssignments, macros.assignments]);
+
+  useDirtyGuard('Key mapping', changed.size > 0);
 
   const assignRef = useRef<(a: KeyAction) => void>(() => {});
 

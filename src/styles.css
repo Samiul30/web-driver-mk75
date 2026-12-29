@@ -234,6 +234,7 @@ select {
 .sidenav button.on { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--text); font-weight: 600; }
 .sidenav button.on::before { content: ''; position: absolute; left: -10px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
 .sidenav button.on .sidenav-icon { color: var(--accent); }
+.sidenav button.hw-only { opacity: 0.55; }
 .sidenav-icon { width: 18px; height: 18px; flex: none; }
 @media (max-width: 1359px) {
   .app.wide { max-width: 1210px; } /* 1120 + 76 rail + 14 gap */
