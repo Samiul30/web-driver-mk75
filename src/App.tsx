@@ -30,6 +30,7 @@ import { readSession, useDevice } from './ui/useDevice';
 import { useBattery } from './ui/batteryStore';
 import { BatteryIcon } from './ui/BatteryIcon';
 import { dirtyStore, useDirtyState } from './ui/dirtyStore';
+import { DesktopBridge } from './ui/DesktopBridge';
 import { EcoReactor, ecoStore, useEcoActive, useEcoBanner } from './ui/ecoStore';
 import { GameModeToggle } from './ui/GameModeToggle';
 import { LiveReactor, liveStore, useLiveHeader } from './ui/liveStore';
@@ -274,6 +275,7 @@ export default function App() {
     <div className={showShell ? 'app wide' : 'app'}>
       <EcoReactor api={api} />
       <LiveReactor api={api} />
+      <DesktopBridge api={api} battery={battery} />
       <header className="top">
         <div className="brand">
           <div className="brand-logo" aria-hidden>

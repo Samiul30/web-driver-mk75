@@ -3,6 +3,8 @@ import { LED_MODES, parseProfile } from '../protocol/lighting';
 import { GALLERY } from '../presets/gallery';
 import { factoryKeyCode, presetFromBlocks, presetSummary } from '../protocol/preset';
 import { applyProfile, captureProfile, profileMatrix, readFnLayerFor, readSideLightsFor } from './applyProfile';
+import { AppRulesCard } from './AppRulesCard';
+import { appRulesStore } from './appRulesStore';
 import { presetStore, shareLink } from './presetStore';
 import { fromHex, profileStore, useProfiles, validateProfile, type Profile } from './profileStore';
 import type { DeviceApi } from './useDevice';
@@ -59,20 +61,22 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
       api.push({ dir: 'info', text: `Saved profile "${n}"` });
     });
 
-  const apply = (p: Profile) =>
-    snap &&
-    dev &&
-    api.run(`Applying "${p.name}"`, async () => {
-      const res = await applyProfile(dev, snap, p, (s) => api.push({ dir: 'info', text: `${p.name}: ${s}…` }));
-      api.setSnap(res.snap);
-      profileStore.setActive(p.id);
-      api.push({
-        dir: 'info',
-        text: `Applied "${p.name}": ${res.wrote.length ? `wrote ${res.wrote.join(', ')}` : 'already up to date, nothing written'}${
-          res.skipped.length ? `; skipped ${res.skipped.join(', ')}` : ''
-        }`,
+  const apply = (p: Profile) => {
+    appRulesStore.notifyManualOverride();
+    return snap &&
+      dev &&
+      api.run(`Applying "${p.name}"`, async () => {
+        const res = await applyProfile(dev, snap, p, (s) => api.push({ dir: 'info', text: `${p.name}: ${s}…` }));
+        api.setSnap(res.snap);
+        profileStore.setActive(p.id);
+        api.push({
+          dir: 'info',
+          text: `Applied "${p.name}": ${res.wrote.length ? `wrote ${res.wrote.join(', ')}` : 'already up to date, nothing written'}${
+            res.skipped.length ? `; skipped ${res.skipped.join(', ')}` : ''
+          }`,
+        });
       });
-    });
+  };
 
   const share = async (p: Profile) => {
     const preset = presetFromBlocks(p.name, { profile: fromHex(p.profile), rgbTable: fromHex(p.rgbTable), matrix: fromHex(p.keyMatrix) }, factoryKeyCode, p.perKey);
@@ -118,7 +122,8 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
   };
 
   return (
-    <div className="panel-grid">
+    <div className="stack">
+      <div className="panel-grid">
       <section className="card">
         <header className="card-h">
           <h2>Profiles</h2>
@@ -234,6 +239,8 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
           {dev && !dev.caps.macros && ' Macros are skipped on this receiver type (connect the USB cable or a 0x13 receiver).'}
         </p>
       </section>
+      </div>
+      <AppRulesCard />
     </div>
   );
 }

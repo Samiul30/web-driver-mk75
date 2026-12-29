@@ -14,7 +14,7 @@ Table columns: # · Feature · Group · Priority · Effort · Needs hardware?. E
 
 | # | Feature | Group | Priority | Effort | Needs hardware? |
 |---|---|---|---|---|---|
-| [09](09-desktop-tray-and-app-switching.md) | Desktop tray app: per-app profile/Game mode switching, rich tray menu + battery tooltip, live auto-resume (needs 02), smarter HID selection | Desktop app | P2 | M | Verify only |
+| — | All planned features have been shipped. | — | — | — | — |
 
 ## Not possible in a browser (don't plan these)
 

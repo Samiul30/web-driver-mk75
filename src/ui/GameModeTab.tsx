@@ -22,6 +22,8 @@ import {
 } from '../protocol/gameMode';
 import { actionFromKeyboardEvent, CONSUMER_KEYS, encodeAction, HID_KEYS, HID_MODIFIERS, type KeyAction } from '../protocol/keycodes';
 import { fromHex, hex, LED_MODES, LEVELS, parseRgbTable, type RGB } from '../protocol/lighting';
+import { AppRulesCard } from './AppRulesCard';
+import { appRulesStore } from './appRulesStore';
 import { gameModeStore, turnGameModeOff, turnGameModeOn, useGameModeStatus } from './gameModeStore';
 import { Keyboard } from './Keyboard';
 import type { DeviceApi } from './useDevice';
@@ -95,7 +97,14 @@ export function GameModeTab({ api }: { api: DeviceApi }) {
             </>
           ) : (
             <>
-              <button className="primary" disabled={!!api.busy || !api.snap} onClick={() => void (on ? turnGameModeOff(api) : turnGameModeOn(api))}>
+              <button
+                className="primary"
+                disabled={!!api.busy || !api.snap}
+                onClick={() => {
+                  appRulesStore.notifyManualOverride();
+                  void (on ? turnGameModeOff(api) : turnGameModeOn(api));
+                }}
+              >
                 {on ? 'Turn game mode off' : `Turn on "${setup.name || 'Untitled'}"`}
               </button>
               {pending && <button disabled={!!api.busy || !api.snap} onClick={() => void turnGameModeOn(api)}>Retry turning on</button>}
@@ -168,6 +177,7 @@ export function GameModeTab({ api }: { api: DeviceApi }) {
         <KeysCard key={`k-${setup.id}`} setup={setup} update={update} locked={locked} />
         <LightingCard key={`l-${setup.id}`} api={api} setup={setup} update={update} locked={locked} />
       </fieldset>
+      <AppRulesCard />
     </div>
   );
 }

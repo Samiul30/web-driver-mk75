@@ -6,7 +6,7 @@ import { WirelessLink } from '../protocol/wireless/link';
 import { Mk75Wireless } from '../protocol/wireless/mk75Wireless';
 import { MockWirelessIO } from '../protocol/wireless/mockWireless';
 import type { EcoStoreState } from './ecoStore';
-import { createLiveStore, ECO_LIVE_FRAME_MS, LIVE_FRAME_MS } from './liveStore';
+import { canAutoResumeKind, createLiveStore, ECO_LIVE_FRAME_MS, LIVE_FRAME_MS, type LiveStorage } from './liveStore';
 import type { DeviceApi, DeviceSnapshot } from './useDevice';
 
 async function makeApi(kind: 'wired' | 'wireless' = 'wired') {
@@ -239,5 +239,78 @@ describe('liveStore (persistent live effects across tabs)', () => {
     expect(store.get().running).toBe(false);
     expect(ctrl.stopped).toBe(true);
     expect(writeProfileSpy).not.toHaveBeenCalled();
+  });
+
+  it('auto-resumes eligible live effects on desktop startup/reconnect when opted in (feature 09)', async () => {
+    const map = new Map<string, string>();
+    const memStorage: LiveStorage = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => void map.set(k, v),
+    };
+    const ecoState: EcoStoreState = { settings: defaultEcoSettings(), active: null, snoozedUntilCharge: false, banner: false };
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    // Session 1: user enables auto-resume, picks Breathing effect, starts it, then unplugs keyboard.
+    const ctrl1 = makeControlledTicker();
+    const s1 = createLiveStore({
+      ticker: ctrl1.ticker,
+      now: () => 1000,
+      setBatteryLive: vi.fn(),
+      notifier: vi.fn(),
+      getEco: () => ecoState,
+      desktopPlatform: () => 'win32',
+      storage: memStorage,
+      autoResumeDelayMs: 15,
+    });
+    const first = await makeApi('wired');
+    s1.setAutoResume(true);
+    s1.patch({ kind: 'effects', rtMode: 'Breathing' });
+    s1.start(first.api);
+    expect(s1.get().running).toBe(true);
+    // Disconnect preserves wasRunning for replug.
+    s1.syncContext(makeDeviceApi(null, null), ecoState);
+    expect(s1.get().running).toBe(false);
+    expect(s1.get().wasRunning).toBe(true);
+
+    // Session 2 (e.g. after reboot or replug): new store loads persisted config and auto-resumes after delay.
+    const ctrl2 = makeControlledTicker();
+    const s2 = createLiveStore({
+      ticker: ctrl2.ticker,
+      now: () => 2000,
+      setBatteryLive: vi.fn(),
+      notifier: vi.fn(),
+      getEco: () => ecoState,
+      desktopPlatform: () => 'win32',
+      storage: memStorage,
+      autoResumeDelayMs: 15,
+    });
+    expect(s2.get().autoResume).toBe(true);
+    expect(s2.get().rtMode).toBe('Breathing');
+    expect(s2.get().wasRunning).toBe(true);
+
+    const second = await makeApi('wired');
+    s2.syncContext(second.api, ecoState);
+    expect(s2.get().running).toBe(false);
+    await wait(40);
+    expect(s2.get().running).toBe(true);
+
+    // Explicit stop clears wasRunning so subsequent reconnect does NOT restart it.
+    await s2.stop(second.api);
+    expect(s2.get().wasRunning).toBe(false);
+    s2.syncContext(makeDeviceApi(null, null), ecoState);
+    const third = await makeApi('wired');
+    s2.syncContext(third.api, ecoState);
+    await wait(40);
+    expect(s2.get().running).toBe(false);
+  });
+
+  it('restricts auto-resume to prompt-free modes and desktop mode only', () => {
+    expect(canAutoResumeKind('effects', 'win32')).toBe(true);
+    expect(canAutoResumeKind('signals', 'darwin')).toBe(true);
+    expect(canAutoResumeKind('custom', 'linux')).toBe(true);
+    expect(canAutoResumeKind('music', 'win32')).toBe(true);
+    expect(canAutoResumeKind('music', 'darwin')).toBe(false);
+    expect(canAutoResumeKind('music', null)).toBe(false);
+    expect(canAutoResumeKind('screen', 'win32')).toBe(false);
   });
 });

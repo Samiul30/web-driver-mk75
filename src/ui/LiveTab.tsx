@@ -3,13 +3,14 @@ import { MUSIC_MODES, RT_MODES } from '../protocol/live';
 import { SCREEN_MODES } from '../protocol/screenSync';
 import { EffectDesigner } from './EffectDesigner';
 import { Keyboard } from './Keyboard';
-import { liveStore, useLive, useLivePreview, type LiveSource } from './liveStore';
+import { canAutoResumeKind, liveStore, useLive, useLivePreview, type LiveSource } from './liveStore';
 import type { DeviceApi } from './useDevice';
 
 export function LiveTab({ api }: { api: DeviceApi }) {
   const { dev, snap } = api;
   const live = useLive();
   const preview = useLivePreview();
+  const desktopPlatform = typeof window !== 'undefined' ? window.mk75Desktop?.platform ?? null : null;
 
   if (!dev || !snap) {
     return (
@@ -67,6 +68,15 @@ export function LiveTab({ api }: { api: DeviceApi }) {
             Live lighting keeps running while you browse other tabs or the Guide. Stopping (or clicking Stop in the top bar) restores your saved effect.
           </span>
         </div>
+        {desktopPlatform !== null && (
+          <label className="chk" style={{ marginTop: 10 }}>
+            <input type="checkbox" checked={live.autoResume} onChange={(e) => liveStore.setAutoResume(e.target.checked)} />
+            Resume live effect on startup / reconnect
+            {!canAutoResumeKind(live.kind, desktopPlatform) && (
+              <span className="muted small"> (applies to Real-time, Signals, Custom{desktopPlatform === 'win32' ? ', and Music' : ''})</span>
+            )}
+          </label>
+        )}
       </section>
 
       <div className="panel-grid">
