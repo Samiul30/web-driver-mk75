@@ -131,6 +131,79 @@ export function encodeMacroStore(macros: Macro[]): Uint8Array {
   return out;
 }
 
+const STORE_MASK_TO_MOUSE: Record<number, number> = { 1: MOUSE_USAGE.left, 2: MOUSE_USAGE.right, 4: MOUSE_USAGE.middle };
+
+/**
+ * Inspect the directory at the start of a layout-B macro store block 0 and return the highest byte offset
+ * referenced (<= STORE_BYTES), or 0 if erased / empty / invalid. Used to stop multi-block reads early.
+ */
+export function macroStoreSpan(head: Uint8Array, maxCount = MAX_MACROS): number {
+  if (head.length < 4) return 0;
+  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const firstOff = dv.getUint16(0, true);
+  if (firstOff < 4 || firstOff % 4 !== 0 || firstOff > Math.min(maxCount, MAX_MACROS) * 4 || firstOff > head.length) return 0;
+  const count = firstOff / 4;
+  let end = firstOff;
+  for (let i = 0; i < count; i++) {
+    const off = dv.getUint16(4 * i, true);
+    const len = dv.getUint16(4 * i + 2, true);
+    if (off < end || len < 1 || off + len > STORE_BYTES) return 0;
+    end = off + len;
+  }
+  return end;
+}
+
+/**
+ * Decode a layout-B macro store (inverse of encodeMacroStore). Safely returns empty on erased flash (0x00 / 0xFF)
+ * and skips unknown event types with warning notes instead of throwing.
+ */
+export function decodeMacroStore(
+  buf: Uint8Array,
+  maxCount = MAX_MACROS,
+): { macros: Macro[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const span = macroStoreSpan(buf, maxCount);
+  if (!span || span > buf.length) return { macros: [], warnings };
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const count = dv.getUint16(0, true) / 4;
+  const macros: Macro[] = [];
+  for (let i = 0; i < count; i++) {
+    const off = dv.getUint16(4 * i, true);
+    const len = dv.getUint16(4 * i + 2, true);
+    const body = buf.subarray(off, off + len);
+    const nameBytes = body[0];
+    if (nameBytes % 2 !== 0 || 1 + nameBytes > body.length) {
+      warnings.push(`Macro #${i + 1}: truncated header, skipped.`);
+      continue;
+    }
+    let name = '';
+    for (let c = 0; c < nameBytes; c += 2) {
+      const codeUnit = body[1 + c] | (body[2 + c] << 8);
+      if (codeUnit) name += String.fromCharCode(codeUnit);
+    }
+    const events: MacroEvent[] = [];
+    for (let p = 1 + nameBytes; p + 4 <= body.length; p += 4) {
+      const b0 = body[p];
+      const b1 = body[p + 1];
+      const b2 = body[p + 2];
+      const code = body[p + 3];
+      const down = (b0 & 0x80) === 0;
+      const type = (b0 >> 4) & 0x07;
+      const delay = ((b0 & 0x0f) << 16) | (b1 << 8) | b2;
+      let usage: number | undefined;
+      if (type === 0 || type === 1) usage = code;
+      else if (type === 2) usage = STORE_MASK_TO_MOUSE[code];
+      if (usage === undefined || !isEncodable(usage)) {
+        warnings.push(`Macro "${name || `#${i + 1}`}": skipped unsupported event (type ${type}, code 0x${code.toString(16)}).`);
+        continue;
+      }
+      events.push({ usage, down, delay });
+    }
+    macros.push({ id: `kb-${i + 1}`, name: name.trim() || `Macro ${i + 1}`, events });
+  }
+  return { macros, warnings };
+}
+
 export type MacroFormat = 'slots' | 'store';
 
 export interface MacroAssignment {

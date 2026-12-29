@@ -38,7 +38,9 @@ export const G5_OPS: LayoutBOps = {
   setMatrix: 0x03,
   getPalette: 0x8a,
   setPalette: 0x0a,
+  getColors: 0x86,
   setColors: 0x06,
+  getMacro: 0x85,
 };
 
 const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());

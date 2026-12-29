@@ -14,7 +14,6 @@ Table columns: # · Feature · Group · Priority · Effort · Needs hardware?. E
 
 | # | Feature | Group | Priority | Effort | Needs hardware? |
 |---|---|---|---|---|---|
-| [04](04-readback-perkey-and-macros.md) | Read back per-key colours (`0x86`/`0x42`) and macro store (`0x85`/`0x43`) on Layout B boards | Protocol / Layout B | P1 | M | Yes |
 | [05](05-macro-editor-and-store-limits.md) | Macro editor upgrades (insert, reorder, bulk delays, duplicate, import/export), accurate Layout B store limits, draft keymap assignments | Keys / Macros | P1 | M | Verify only |
 | [06](06-offline-workspace-and-unsaved-guard.md) | Offline workspace for browser-stored tabs and unsaved-changes guard across tabs | App / UX | P1 | S | No |
 | [07](07-perkey-brush-and-visual-previews.md) | Per-key direct-paint brush mode, animated side-light preview, clickable knob, keymap diff summary | Lighting / UX | P2 | S | No |

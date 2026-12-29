@@ -102,7 +102,11 @@ export interface Mk75Device {
   checkKeyMatrix?(m: Uint8Array): Promise<void>;
   readRgbTable(): Promise<Uint8Array>;
   writeRgbTable(t: Uint8Array): Promise<void>;
+  /** Read back group-0 per-key colours (0x17A bytes = R/G/B planes of 126). Layout B boards only. */
+  readLedMatrix?(): Promise<Uint8Array>;
   writeLedMatrix(buf: Uint8Array): Promise<void>;
+  /** Read back the layout-B macro store (up to 8 × 512 B blocks, stops early on empty/end). Layout B boards with store macros only. */
+  readMacroStore?(): Promise<Uint8Array>;
   writeMacroPages(pages: { sub: number; data: Uint8Array }[]): Promise<void>;
   /** Wired model id (6 bytes) or null. */
   checkModel(): Promise<Uint8Array | null>;

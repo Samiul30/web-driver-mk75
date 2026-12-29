@@ -14,7 +14,7 @@
 import { decodeBattery, SIDE_LIGHT_FIELDS, type BatteryReading, type Connection, type DeviceCaps, type KeyboardSettings, type Mk75Device, type SideLights } from '../device';
 import { PROFILE_LEN } from '../mk75';
 import { LED_GROUP_LEN, PER_MODE_SLOTS } from '../lighting';
-import { STORE_BLOCK, STORE_BLOCKS } from '../macro';
+import { macroStoreSpan, STORE_BLOCK, STORE_BLOCKS } from '../macro';
 import { wiredToWireless, wirelessToWired } from './codes';
 import { WCmd } from './packet';
 import { LiveGate } from '../liveGate';
@@ -81,7 +81,9 @@ export interface LayoutBOps {
   setMatrix: number;
   getPalette: number;
   setPalette: number;
+  getColors: number;
   setColors: number;
+  getMacro: number;
 }
 
 const WIRELESS_OPS: LayoutBOps = {
@@ -91,7 +93,9 @@ const WIRELESS_OPS: LayoutBOps = {
   setMatrix: WCmd.SetMatrix,
   getPalette: WCmd.GetPalette,
   setPalette: WCmd.SetPalette,
+  getColors: WCmd.GetColors,
   setColors: WCmd.SetColors,
+  getMacro: WCmd.GetMacro,
 };
 
 export class Mk75Wireless implements Mk75Device {
@@ -399,8 +403,30 @@ export class Mk75Wireless implements Mk75Device {
     this.paletteWritten = true;
   }
 
+  async readLedMatrix(): Promise<Uint8Array> {
+    return new Uint8Array(await this.link.read(this.ops.getColors, 0, LED_GROUP_LEN));
+  }
+
   async writeLedMatrix(buf: Uint8Array): Promise<void> {
     await this.write(this.ops.setColors, 0, buf.subarray(0, LED_GROUP_LEN));
+  }
+
+  /** Read back layout-B macro store blocks (0..7 max, stopping early once the directory span is covered). */
+  async readMacroStore(): Promise<Uint8Array> {
+    if (!this.caps.macros) throw new UnsupportedOverWireless('Macros are not supported on this receiver type.');
+    const head = await this.link.read(this.ops.getMacro, 0, STORE_BLOCK);
+    const span = macroStoreSpan(head);
+    if (!span || span <= STORE_BLOCK) return new Uint8Array(head);
+    const blocks = Math.min(STORE_BLOCKS, Math.ceil(span / STORE_BLOCK));
+    if (this.kind === 'wired') {
+      return new Uint8Array(await this.link.read(this.ops.getMacro, 0, blocks * STORE_BLOCK));
+    }
+    const out = new Uint8Array(blocks * STORE_BLOCK);
+    out.set(head, 0);
+    for (let b = 1; b < blocks; b++) {
+      out.set(await this.link.read(this.ops.getMacro, b, STORE_BLOCK), b * STORE_BLOCK);
+    }
+    return out;
   }
 
   /** Macro store blocks from planMacros(…, 'store'): contiguous from block 0, 512 bytes each, never block 8+. */

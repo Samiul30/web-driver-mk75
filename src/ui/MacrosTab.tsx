@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MK75_KEYS } from '../device/mk75Layout';
-import { HID_KEYS, HID_MODIFIERS } from '../protocol/keycodes';
-import { MACRO_SLOT, MAX_MACROS, macroBytes, macroStoreBytes, MOUSE_USAGE, RepeatMode, STORE_BYTES, type Macro, type MacroEvent } from '../protocol/macro';
+import { decodeAction, getKeyCode, HID_KEYS, HID_MODIFIERS } from '../protocol/keycodes';
+import { decodeMacroStore, MACRO_SLOT, MAX_MACROS, macroBytes, macroStoreBytes, MOUSE_USAGE, RepeatMode, STORE_BYTES, type Macro, type MacroAssignment, type MacroEvent } from '../protocol/macro';
 import { splitText, textToEvents } from '../protocol/textMacro';
 import { macroStore, newId, useMacros } from './macroStore';
 import { saveKeysAndMacros } from './saveKeys';
@@ -109,6 +109,34 @@ export function MacrosTab({ api }: { api: DeviceApi }) {
       await saveKeysAndMacros(api, api.snap!.matrix);
     });
 
+  const importFromKeyboard = () =>
+    api.dev?.readMacroStore &&
+    api.snap &&
+    api.run('Reading macros from keyboard', async () => {
+      const raw = await api.dev!.readMacroStore!();
+      const { macros, warnings } = decodeMacroStore(raw);
+      for (const w of warnings) api.push({ dir: 'info', text: w });
+      if (!macros.length) {
+        api.push({ dir: 'info', text: 'No macros found in keyboard memory.' });
+        return;
+      }
+      const imported: Macro[] = macros.map((m) => ({ ...m, id: newId() }));
+      const assignments: Record<number, MacroAssignment> = { ...macroStore.get().assignments };
+      for (const k of MK75_KEYS) {
+        const action = decodeAction(getKeyCode(api.snap!.matrix, k.index));
+        if (action.kind === 'macro' && action.slot >= 0 && action.slot < imported.length) {
+          const mode = action.mode === 2 ? RepeatMode.UntilReleased : action.mode === 4 ? RepeatMode.UntilAnyKey : RepeatMode.Once;
+          assignments[k.index] = { macroId: imported[action.slot].id, mode };
+        }
+      }
+      const existing = macroStore.get().macros;
+      const room = Math.max(0, MAX_MACROS - existing.length);
+      const added = imported.slice(0, room);
+      macroStore.replaceAll({ macros: [...existing, ...added], assignments });
+      if (added[0]) setEditing(added[0]);
+      api.push({ dir: 'info', text: `Imported ${added.length} macro${added.length === 1 ? '' : 's'} from keyboard` });
+    });
+
   return (
     <div className="panel-grid">
       <section className="card">
@@ -136,6 +164,11 @@ export function MacrosTab({ api }: { api: DeviceApi }) {
           <button className="primary" onClick={writeAll} disabled={!!api.busy || recording || assignedCount === 0 || !api.dev?.caps.macros}>
             Write macros to keyboard
           </button>
+          {api.dev?.readMacroStore && api.dev.caps.macros === 'store' && (
+            <button onClick={importFromKeyboard} disabled={!!api.busy || recording} title="Read macros stored in the keyboard's macro memory">
+              Import from keyboard
+            </button>
+          )}
         </div>
         <TextMacroPanel
           count={store.macros.length}

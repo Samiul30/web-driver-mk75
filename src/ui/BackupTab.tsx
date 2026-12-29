@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { KeyboardSettings, SideLights } from '../protocol/device';
+import { parseLedMatrix, type RGB } from '../protocol/lighting';
 import { buildBackup, parseBackup, restoreBackup, type BackupFile } from './backup';
 import { useDeviceLog, type DeviceApi } from './useDevice';
 
@@ -40,7 +41,16 @@ export function BackupTab({ api }: { api: DeviceApi }) {
           api.push({ dir: 'error', text: `Backup saved without debounce/knob settings: ${e instanceof Error ? e.message : String(e)}` });
         }
       }
-      const b = buildBackup(snap, side, { fnLayer, settings });
+      let perKey: Record<number, RGB> | undefined;
+      if (dev.readLedMatrix) {
+        try {
+          const parsed = parseLedMatrix(await dev.readLedMatrix());
+          if (Object.keys(parsed).length) perKey = parsed;
+        } catch (e) {
+          api.push({ dir: 'error', text: `Per-key readback failed; using browser colours: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      }
+      const b = buildBackup(snap, side, { fnLayer, settings, perKey });
       const url = URL.createObjectURL(new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }));
       const a = document.createElement('a');
       a.href = url;

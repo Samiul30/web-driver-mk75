@@ -186,6 +186,19 @@ export function buildLedMatrix(colorsByLedIndex: Map<number, RGB>): Uint8Array {
   return buf;
 }
 
+/** Inverse of buildLedMatrix for group 0 (0x17A bytes = R[126], G[126], B[126]). Skips black [0,0,0] keys. */
+export function parseLedMatrix(buf: Uint8Array): Record<number, RGB> {
+  const out: Record<number, RGB> = {};
+  if (buf.length < LED_GROUP_LEN) return out;
+  for (let idx = 0; idx < LED_PLANE; idx++) {
+    const r = buf[idx];
+    const g = buf[LED_PLANE + idx];
+    const b = buf[2 * LED_PLANE + idx];
+    if (r || g || b) out[idx] = [r, g, b];
+  }
+  return out;
+}
+
 export const hex = (c: RGB) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
 export const fromHex = (h: string): RGB => {
   const n = parseInt(h.replace('#', ''), 16);
