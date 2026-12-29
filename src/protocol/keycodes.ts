@@ -60,7 +60,7 @@ export function decodeAction(code: number): KeyAction {
   if (t === 0x00 && (code & 0xff00) === 0) return { kind: 'key', usage: b3, mods: b2 };
   if (t === 0x04 && (code & 0xff00) === 0) return { kind: 'consumer', usage: (b2 << 8) | b3 };
   if (t === 0x06 && b3 >= 0xe0 && b3 <= 0xe7) return { kind: 'modifier', usage: b3 };
-  if (t === 0x07 && b3 >= 0xf0 && b3 <= 0xf4) return { kind: 'mouse', button: b3 - 0xf0 };
+  if (t === 0x07 && b3 >= 0xf0 && b3 <= 0xf8) return { kind: 'mouse', button: b3 - 0xf0 };
   if (t === 0x10) return { kind: 'macro', slot: b3, mode: b2 };
   return { kind: 'raw', code };
 }
@@ -179,6 +179,14 @@ export const CONSUMER_KEYS: { usage: number; label: string }[] = [
  */
 export const MOUSE_BUTTONS = ['Left click', 'Middle click', 'Right click', 'Forward', 'Back'];
 
+/** Extra mouse actions supported on Layout B (CDevG5KB) boards (buttons 5..8 → F5..F8 in wired view). */
+export const LAYOUT_B_MOUSE_BUTTONS: { label: string; button: number }[] = [
+  { label: 'Double click', button: 5 },
+  { label: 'Triple click', button: 6 },
+  { label: 'Scroll up', button: 7 },
+  { label: 'Scroll down', button: 8 },
+];
+
 /** Shortcut presets the vendor exposes as "Commands" (exact codes from its table). */
 export const SHORTCUTS: { label: string; usage: number; mods: number }[] = [
   { label: 'Close window (Alt+F4)', usage: 0x3d, mods: MOD.LAlt },
@@ -229,7 +237,7 @@ export function describeAction(a: KeyAction): string {
     case 'modifier':
       return usageLabel.get(a.usage) ?? `Mod 0x${a.usage.toString(16)}`;
     case 'mouse':
-      return MOUSE_BUTTONS[a.button] ?? `Mouse ${a.button}`;
+      return MOUSE_BUTTONS[a.button] ?? LAYOUT_B_MOUSE_BUTTONS.find((m) => m.button === a.button)?.label ?? `Mouse ${a.button}`;
     case 'macro':
       return `Macro #${a.slot + 1}`;
     case 'raw':

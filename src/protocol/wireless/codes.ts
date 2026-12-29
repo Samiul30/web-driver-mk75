@@ -14,6 +14,14 @@
 const MOD_USAGE = [0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7];
 // wired F0..F4 = left, middle, right, forward, back  →  wireless button numbers
 const WIRED_TO_WL_BUTTON = [1, 2, 3, 5, 4];
+// Layout B extra mouse codes (emulated from CDevG5KB 0x49a4d0, spec_wireless.md §4.4):
+// F5 double click, F6 triple click, F7 scroll up, F8 scroll down.
+const MOUSE_EXTRA_PAIRS: [number, number][] = [
+  [0xf5000007, 0x32020101], // double left click
+  [0xf6000007, 0x32030101], // triple left click
+  [0xf7000007, 0x00000801], // scroll up
+  [0xf8000007, 0x00000901], // scroll down
+];
 const MACRO_MODES = [1, 2, 4];
 
 export function wirelessToWired(code: number): number | null {
@@ -32,9 +40,13 @@ export function wirelessToWired(code: number): number | null {
   if (type === 0x02) return ((b3 << 24) | (b2 << 16) | 0x04) >>> 0;
   // Stock cells 03 00 00 00 / 03 00 00 01 (mode 0) do nothing: keep them raw. Counts > 1 have no wired form.
   if (type === 0x03 && MACRO_MODES.includes(b1) && b2 <= 1) return ((b3 << 24) | (b1 << 16) | 0x10) >>> 0;
-  if (type === 0x01 && b2 === 1 && b3 === 0) {
-    const i = WIRED_TO_WL_BUTTON.indexOf(b1);
-    if (i >= 0) return (((0xf0 + i) << 24) | 0x07) >>> 0;
+  if (type === 0x01) {
+    const extra = MOUSE_EXTRA_PAIRS.find(([, wl]) => wl === code);
+    if (extra) return extra[0];
+    if (b2 === 1 && b3 === 0) {
+      const i = WIRED_TO_WL_BUTTON.indexOf(b1);
+      if (i >= 0) return (((0xf0 + i) << 24) | 0x07) >>> 0;
+    }
   }
   return null; // not representable in the wired view
 }
@@ -49,6 +61,10 @@ export function wiredToWireless(code: number): number | null {
   if (type === 0x04 && (code & 0xff00) === 0) return ((b3 << 24) | (b2 << 16) | 0x02) >>> 0;
   if (type === 0x06 && b3 >= 0xe0 && b3 <= 0xe7) return ((1 << (b3 - 0xe0)) << 8) >>> 0;
   if (type === 0x10 && MACRO_MODES.includes(b2) && (code & 0xff00) === 0) return ((b3 << 24) | (1 << 16) | (b2 << 8) | 0x03) >>> 0;
-  if (type === 0x07 && b3 >= 0xf0 && b3 <= 0xf4) return ((1 << 16) | (WIRED_TO_WL_BUTTON[b3 - 0xf0] << 8) | 0x01) >>> 0;
+  if (type === 0x07 && (code & 0xffff00) === 0) {
+    if (b3 >= 0xf0 && b3 <= 0xf4) return ((1 << 16) | (WIRED_TO_WL_BUTTON[b3 - 0xf0] << 8) | 0x01) >>> 0;
+    const extra = MOUSE_EXTRA_PAIRS.find(([w]) => w === code);
+    if (extra) return extra[1];
+  }
   return null;
 }
