@@ -2,7 +2,7 @@
  * Capture / apply profiles. Apply follows the vendor ApplySetting order and skips blocks that are already
  * identical on the keyboard, so applying the active profile again writes nothing.
  */
-import type { DeviceCaps, Mk75Device, SideLights } from '../protocol/device';
+import type { DeviceCaps, KeyboardSettings, Mk75Device, SideLights } from '../protocol/device';
 import { setKeyCode } from '../protocol/keycodes';
 import { buildLedMatrix, CUSTOM_MODE_INDEX, parseProfile } from '../protocol/lighting';
 import { planMacros } from '../protocol/macro';
@@ -16,7 +16,14 @@ import type { DeviceSnapshot } from './useDevice';
 
 const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-export function captureProfile(name: string, snap: DeviceSnapshot, id?: string, created?: string, sideLights?: Partial<SideLights>): Profile {
+export function captureProfile(
+  name: string,
+  snap: DeviceSnapshot,
+  id?: string,
+  created?: string,
+  sideLights?: Partial<SideLights>,
+  fnLayer?: Uint8Array,
+): Profile {
   const now = new Date().toISOString();
   return {
     id: id ?? Math.random().toString(36).slice(2, 10),
@@ -29,12 +36,39 @@ export function captureProfile(name: string, snap: DeviceSnapshot, id?: string, 
     perKey: loadPerKey(),
     macros: structuredClone(macroStore.get()),
     ...(sideLights ? { sideLights: { ...sideLights } } : {}),
+    ...(fnLayer ? { fnLayer: toHex(fnLayer) } : {}),
   };
 }
 
 /** Side lights for a new or updated profile; undefined where the keyboard can't report them. */
 export async function readSideLightsFor(dev: Mk75Device): Promise<SideLights | undefined> {
   return dev.readSideLights ? dev.readSideLights() : undefined;
+}
+
+/** Fn layer for a new or updated profile; undefined where the keyboard can't report it. */
+export async function readFnLayerFor(dev: Mk75Device): Promise<Uint8Array | undefined> {
+  return dev.readFnLayer ? dev.readFnLayer() : undefined;
+}
+
+/** Write the saved Fn layer only when it differs from the keyboard (respecting layout-B protected cells). */
+export async function writeFnLayerIfChanged(dev: Mk75Device, want: Uint8Array): Promise<'unsupported' | boolean> {
+  if (!dev.readFnLayer || !dev.writeFnLayer) return 'unsupported';
+  const cur = await dev.readFnLayer();
+  if (eq(want, cur)) return false;
+  await dev.writeFnLayer(want);
+  return true;
+}
+
+/** Write layout-B keyboard settings (debounce/knob) only for fields that differ from the keyboard. */
+export async function writeSettingsIfChanged(dev: Mk75Device, want: Partial<KeyboardSettings>): Promise<'unsupported' | boolean> {
+  if (!dev.readSettings || !dev.writeSettings) return 'unsupported';
+  const cur = await dev.readSettings();
+  const patch: Partial<KeyboardSettings> = {};
+  if (want.debounce !== undefined && want.debounce !== cur.debounce) patch.debounce = want.debounce;
+  if (want.knob !== undefined && want.knob !== cur.knob) patch.knob = want.knob;
+  if (!Object.keys(patch).length) return false;
+  await dev.writeSettings(patch);
+  return true;
 }
 
 /**
@@ -113,6 +147,12 @@ export async function applyProfile(dev: Mk75Device, snap: DeviceSnapshot, p: Pro
     step?.('Key mapping');
     await dev.writeKeyMatrix(matrix);
     wrote.push('key mapping');
+  }
+  if (p.fnLayer) {
+    step?.('Fn layer');
+    const r = await writeFnLayerIfChanged(dev, fromHex(p.fnLayer));
+    if (r === 'unsupported') skipped.push('Fn layer (not supported on this connection)');
+    else if (r) wrote.push('Fn layer');
   }
 
   // 3. Per-key colours when the profile uses Self-define (no read-back, so always written then).
