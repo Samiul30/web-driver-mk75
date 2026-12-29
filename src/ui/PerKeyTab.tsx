@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MK75_KEYS } from '../device/mk75Layout';
-import { buildLedMatrix, CUSTOM_MODE_INDEX, fromHex, hex, parseProfile, patchProfile, type RGB } from '../protocol/lighting';
+import { buildLedMatrix, CUSTOM_MODE_INDEX, fromHex, hex, parseLedMatrix, parseProfile, patchProfile, type RGB } from '../protocol/lighting';
 import { COLOURWAY_FILLS, colourwayFill, gradient, REGIONS, type GradientDir } from '../protocol/perKeyTools';
 import { ImageToKeys } from './ImageToKeys';
 import { Keyboard } from './Keyboard';
@@ -83,6 +83,15 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
       await dev.writeProfile(patchProfile(snap.profile, st));
       api.setSnap({ ...snap, profile: await dev.readProfile() });
       api.push({ dir: 'info', text: `Per-key colours saved (${map.size} keys) and Self-define activated` });
+    });
+
+  const readFromKeyboard = () =>
+    dev.readLedMatrix &&
+    api.run('Reading per-key colours', async () => {
+      const raw = await dev.readLedMatrix!();
+      const readColors = parseLedMatrix(raw);
+      update(readColors);
+      api.push({ dir: 'info', text: `Loaded per-key colours from keyboard (${Object.keys(readColors).length} keys)` });
     });
 
   return (
@@ -172,6 +181,11 @@ export function PerKeyTab({ api }: { api: DeviceApi }) {
           <button className="primary" disabled={!!api.busy} onClick={apply}>
             Save to keyboard &amp; activate Self-define
           </button>
+          {dev.readLedMatrix && (
+            <button disabled={!!api.busy} onClick={readFromKeyboard} title="Read the Self-define colours currently stored in the keyboard">
+              Read from keyboard
+            </button>
+          )}
           <button
             disabled={!Object.keys(colors).length}
             onClick={async () => {

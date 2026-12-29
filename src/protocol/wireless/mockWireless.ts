@@ -92,6 +92,7 @@ export class MockWirelessIO implements ReportIO {
       [WCmd.GetMatrix]: () => (this.layers[p.sub] ?? new Uint8Array(512)).subarray(0, 504),
       [WCmd.GetPalette]: () => this.palette.subarray(0, 490),
       [WCmd.GetColors]: () => this.colors,
+      [WCmd.GetMacro]: () => this.macroBlocks[p.sub] ?? new Uint8Array(512),
       [WCmd.Online]: () => Uint8Array.of(this.online ? 1 : 0, 0),
       [WCmd.GetOnBoard]: () => Uint8Array.of(this.battery[0], this.battery[1]), // default: 80 %, on battery
     };
