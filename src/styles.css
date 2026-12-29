@@ -184,6 +184,10 @@ select {
 .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
 .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
 .pill.demo { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.live-pill { display: inline-flex; align-items: center; }
+.live-pill-open { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.live-pill-stop { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 4px 8px; color: var(--err); }
+.live-pill-stop:hover:not(:disabled) { border-color: var(--err); }
 
 .batt { display: inline-flex; align-items: center; gap: 0.5em; color: var(--text); line-height: 1; vertical-align: middle; }
 .batt-body { position: relative; box-sizing: border-box; width: 2.4em; height: 1.25em; padding: 0.12em; border: 0.14em solid currentColor; border-radius: 0.32em; }

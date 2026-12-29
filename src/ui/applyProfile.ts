@@ -7,6 +7,7 @@ import { setKeyCode } from '../protocol/keycodes';
 import { buildLedMatrix, CUSTOM_MODE_INDEX, parseProfile } from '../protocol/lighting';
 import { planMacros } from '../protocol/macro';
 import { assignmentMap, macroStore } from './macroStore';
+import { liveStore } from './liveStore';
 import { loadPerKey, perKeyMap, savePerKey } from './perKeyStore';
 import { keepDeviceMacros, macroPagesUnchanged, rememberMacroPages } from './saveKeys';
 import { fromHex, toHex, type Profile } from './profileStore';
@@ -85,6 +86,7 @@ export async function applyProfile(dev: Mk75Device, snap: DeviceSnapshot, p: Pro
   await dev.checkKeyMatrix?.(matrix);
 
   // Browser-side state first, so key-matrix macro codes are planned from this profile's macros.
+  liveStore.stopSilently();
   macroStore.replaceAll(structuredClone(p.macros));
   savePerKey(p.perKey);
 

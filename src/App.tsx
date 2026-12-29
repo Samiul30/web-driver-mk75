@@ -31,6 +31,7 @@ import { useBattery } from './ui/batteryStore';
 import { BatteryIcon } from './ui/BatteryIcon';
 import { EcoReactor, ecoStore, useEcoActive, useEcoBanner } from './ui/ecoStore';
 import { GameModeToggle } from './ui/GameModeToggle';
+import { LiveReactor, liveStore, useLiveHeader } from './ui/liveStore';
 import { SideNav, TABS, type Tab } from './ui/SideNav';
 
 /** One theme per official MK75 colourway (product page): case / keycap colours for the swatch. */
@@ -155,6 +156,7 @@ export default function App() {
   const ecoActive = useEcoActive();
   const ecoBanner = useEcoBanner();
   const ecoBlocked = ecoStore.recoveryBlocked(api.dev);
+  const liveHeader = useLiveHeader();
   const [tab, setTab] = useState<Tab>(readTab);
   const [testerOnly, setTesterOnly] = useState(false);
   const [guideOpen, setGuideOpen] = useState(() => load(session, GUIDE_KEY) === '1');
@@ -244,6 +246,7 @@ export default function App() {
   return (
     <div className={api.dev ? 'app wide' : 'app'}>
       <EcoReactor api={api} />
+      <LiveReactor api={api} />
       <header className="top">
         <div className="brand">
           <div className="brand-logo" aria-hidden>
@@ -284,6 +287,26 @@ export default function App() {
                 >
                   {ecoBlocked ? 'Eco saved' : 'Eco'}
                 </button>
+              )}
+              {liveHeader.running && (
+                <span className="live-pill">
+                  <button
+                    className="pill ok live-pill-open"
+                    onClick={() => openTab(liveHeader.targetTab)}
+                    title={`Live lighting active (${liveHeader.label}) — click to open`}
+                  >
+                    Live · {liveHeader.timerLeft ?? liveHeader.label}
+                  </button>
+                  <button
+                    className="pill live-pill-stop"
+                    onClick={() => void liveStore.stop(api)}
+                    disabled={!!api.busy}
+                    aria-label="Stop live effect"
+                    title="Stop live lighting and restore saved effect"
+                  >
+                    ■
+                  </button>
+                </span>
               )}
               <GameModeToggle api={api} onSetup={() => openTab('Game mode')} />
               <button onClick={() => void api.disconnect()} disabled={!!api.busy} title={api.busy ? 'Wait for the current write to finish' : undefined}>
