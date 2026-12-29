@@ -30,7 +30,7 @@ export interface LinkTiming {
   drainMs?: number;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
 
 /**
  * Most attempts per read. The vendor makes 3, but over Bluetooth each attempt delivers only about half the packets
