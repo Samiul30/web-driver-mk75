@@ -56,9 +56,8 @@ export function BatteryTab({ api }: { api: DeviceApi }) {
   const sum = useMemo(() => summary(log), [log]);
   const cycle = useMemo(() => currentCycle(samples), [samples]);
   const chargeLeft = useMemo(() => (current?.state === 'charging' ? chargeSecondsLeft(samples) : null), [samples, current?.state]);
-  if (!dev) return null;
 
-  if (!dev.caps.battery) {
+  if (dev && !dev.caps.battery) {
     return (
       <section className="card">
         <h2>Battery</h2>
@@ -71,11 +70,11 @@ export function BatteryTab({ api }: { api: DeviceApi }) {
     );
   }
 
-  const connection = dev.connection;
+  const connection = dev?.connection ?? 'receiver';
   const lights = lightsOf(snap?.profile, st.live);
   const rate = drainFor(table, connection, lights);
-  const inUse = current?.state === 'battery' ? formatDuration(hoursLeft(current.level, rate)) : null;
-  const calendar = current?.state === 'battery' ? formatDuration(calendarHoursLeft(cycle, current.level, nowMs / 1000)) : null;
+  const inUse = dev && current?.state === 'battery' ? formatDuration(hoursLeft(current.level, rate)) : null;
+  const calendar = dev && current?.state === 'battery' ? formatDuration(calendarHoursLeft(cycle, current.level, nowMs / 1000)) : null;
   const ageSeconds = st.readAt ? Math.max(0, Math.round((nowMs - st.readAt) / 1000)) : null;
   const rows = CONN_ORDER.filter((c) => table.cells.some((x) => x.connection === c));
 
@@ -85,11 +84,15 @@ export function BatteryTab({ api }: { api: DeviceApi }) {
         <section className="card">
           <header className="card-h">
             <h2>Battery</h2>
-            <button className="small" disabled={st.reading || !!api.busy} onClick={() => void batteryStore.refresh(dev)} title="Read the battery now">
-              {st.reading ? 'Reading…' : '↻ Refresh'}
-            </button>
+            {dev && (
+              <button className="small" disabled={st.reading || !!api.busy} onClick={() => void batteryStore.refresh(dev)} title="Read the battery now">
+                {st.reading ? 'Reading…' : '↻ Refresh'}
+              </button>
+            )}
           </header>
-          {current ? (
+          {!dev ? (
+            <p className="muted">Keyboard not connected. Showing saved battery history and Eco mode settings from this browser.</p>
+          ) : current ? (
             <>
               <p>
                 <BatteryIcon battery={current} size={2} />
@@ -136,7 +139,7 @@ export function BatteryTab({ api }: { api: DeviceApi }) {
           )}
           {st.error === 'asleep' && <p className="hint warn">The keyboard didn't answer. It may be asleep: press a key on it, then Refresh.</p>}
           {st.error === 'failed' && <p className="hint warn">The battery couldn't be read just now. The last value is shown.</p>}
-          {dev.simulated && <p className="hint">Simulator: its readings are not saved to the history.</p>}
+          {dev?.simulated && <p className="hint">Simulator: its readings are not saved to the history.</p>}
         </section>
 
         <section className="card">

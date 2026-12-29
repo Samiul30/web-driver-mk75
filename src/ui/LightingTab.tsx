@@ -13,6 +13,7 @@ import {
   type RGB,
 } from '../protocol/lighting';
 import { EffectPreview } from './EffectPreview';
+import { useDirtyGuard } from './dirtyStore';
 import { liveStore } from './liveStore';
 import type { DeviceApi } from './useDevice';
 
@@ -27,11 +28,13 @@ export function LightingTab({ api }: { api: DeviceApi }) {
   useEffect(() => setState(initial), [initial]);
   useEffect(() => setPal(initialPal), [initialPal]);
 
+  const dirty =
+    !!state && !!pal && (JSON.stringify(state) !== JSON.stringify(initial) || JSON.stringify(pal) !== JSON.stringify(initialPal));
+  useDirtyGuard('Lighting', dirty);
+
   if (!snap || !dev || !state || !pal) return null;
   const mode = LED_MODES[state.activeIndex];
   const s = state.perMode[mode.index];
-  const dirty =
-    JSON.stringify(state) !== JSON.stringify(initial) || JSON.stringify(pal) !== JSON.stringify(initialPal);
 
   const setMode = (i: number) => setState({ ...state, activeIndex: i });
   const setS = (patch: Partial<typeof s>) =>

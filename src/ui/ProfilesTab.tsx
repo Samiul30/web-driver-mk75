@@ -29,11 +29,11 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState<string | null>(null);
-
-  if (!snap || !dev) return null;
+  const connected = !!snap && !!dev;
 
   /** Which keyboard blocks would change if this profile were applied now. */
   const changes = (p: Profile) => {
+    if (!snap || !dev) return [];
     const out: string[] = [];
     if (!eq(fromHex(p.profile), snap.profile)) out.push('lighting');
     if (!eq(fromHex(p.rgbTable), snap.rgbTable)) out.push('palette');
@@ -46,6 +46,8 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
   };
 
   const saveNew = () =>
+    snap &&
+    dev &&
     api.run('Saving profile', async () => {
       const n = name.trim() || `Profile ${profiles.length + 1}`;
       const side = await readSideLightsFor(dev).catch(() => undefined);
@@ -58,6 +60,8 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
     });
 
   const apply = (p: Profile) =>
+    snap &&
+    dev &&
     api.run(`Applying "${p.name}"`, async () => {
       const res = await applyProfile(dev, snap, p, (s) => api.push({ dir: 'info', text: `${p.name}: ${s}…` }));
       api.setSnap(res.snap);
@@ -84,6 +88,8 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
   };
 
   const update = (p: Profile) =>
+    snap &&
+    dev &&
     api.run(`Updating "${p.name}"`, async () => {
       const side = await readSideLightsFor(dev).catch(() => undefined);
       const fnLayer = await readFnLayerFor(dev).catch(() => undefined);
@@ -124,7 +130,7 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
           {profiles.map((p) => {
             const ch = changes(p);
             const effect = LED_MODES[parseProfile(fromHex(p.profile)).activeIndex]?.name;
-            const active = p.id === activeId && ch.length === 0;
+            const active = connected && p.id === activeId && ch.length === 0;
             const nMacros = p.macros.macros.length;
             return (
               <div key={p.id} className={`profile-item${active ? ' on' : ''}`}>
@@ -155,15 +161,15 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
                     {effect}
                     {Object.keys(p.perKey).length ? ' · per-key colours' : ''}
                     {p.fnLayer ? ' · Fn layer' : ''}
-                    {nMacros ? ` · ${nMacros} macro${nMacros > 1 ? 's' : ''}` : ''} ·{' '}
-                    {ch.length ? `will change ${ch.join(', ')}` : 'matches the keyboard'}
+                    {nMacros ? ` · ${nMacros} macro${nMacros > 1 ? 's' : ''}` : ''}
+                    {connected ? ` · ${ch.length ? `will change ${ch.join(', ')}` : 'matches the keyboard'}` : ''}
                   </span>
                 </div>
                 <div className="row">
-                  <button className="primary" disabled={!!api.busy} onClick={() => apply(p)}>
+                  <button className="primary" disabled={!connected || !!api.busy} onClick={() => apply(p)} title={!connected ? 'Connect your MK75 to apply' : undefined}>
                     Apply
                   </button>
-                  <button onClick={() => update(p)} title="Overwrite this profile with the keyboard's current setup">
+                  <button disabled={!connected || !!api.busy} onClick={() => update(p)} title={!connected ? 'Connect your MK75 to update' : "Overwrite this profile with the keyboard's current setup"}>
                     Update
                   </button>
                   <button onClick={() => { setRenaming(p.id); setRenameText(p.name); }}>Rename</button>
@@ -201,7 +207,7 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
             onKeyDown={(e) => e.key === 'Enter' && saveNew()}
             aria-label="New profile name"
           />
-          <button className="primary" onClick={saveNew}>
+          <button className="primary" disabled={!connected || !!api.busy} onClick={saveNew} title={!connected ? 'Connect your MK75 to save' : undefined}>
             Save as profile
           </button>
         </div>
@@ -225,7 +231,7 @@ export function ProfilesTab({ api }: { api: DeviceApi }) {
         <p className="hint">
           The keyboard stores one setup at a time. Applying a profile writes it into the keyboard, where it stays after you close this tab.
           Blocks that already match aren't rewritten.
-          {!dev.caps.macros && ' Macros are skipped on this receiver type (connect the USB cable or a 0x13 receiver).'}
+          {dev && !dev.caps.macros && ' Macros are skipped on this receiver type (connect the USB cable or a 0x13 receiver).'}
         </p>
       </section>
     </div>

@@ -11,7 +11,20 @@ export function LiveTab({ api }: { api: DeviceApi }) {
   const live = useLive();
   const preview = useLivePreview();
 
-  if (!dev || !snap) return null;
+  if (!dev || !snap) {
+    return (
+      <div className="stack">
+        <section className="card">
+          <header className="card-h">
+            <h2>Custom live effects</h2>
+            <span className="muted small">offline designer</span>
+          </header>
+          <p className="muted small">Connect your MK75 to stream live effects. You can still build and save custom effects in this browser offline.</p>
+          <EffectDesigner selectedId={live.customId} onSelect={(customId) => liveStore.patch({ customId })} />
+        </section>
+      </div>
+    );
+  }
   if (!dev.canStream) {
     return (
       <section className="card">

@@ -10,6 +10,17 @@ export const NAV_GROUPS = [
 
 export type Tab = (typeof NAV_GROUPS)[number]['tabs'][number];
 export const TABS: readonly Tab[] = NAV_GROUPS.flatMap((g) => g.tabs);
+/** Tabs usable offline from browser storage without a keyboard connected (feature 06). */
+export const OFFLINE_TABS: ReadonlySet<Tab> = new Set<Tab>([
+  'Profiles',
+  'Game mode',
+  'Per-key RGB',
+  'Live effects',
+  'Macros',
+  'Key tester',
+  'Battery',
+  'Backup & log',
+]);
 
 /** Line icons on a 24-unit grid, drawn in currentColor. */
 const ICONS: Record<Tab, ReactNode> = {
@@ -89,7 +100,7 @@ const ICONS: Record<Tab, ReactNode> = {
  * App navigation. CSS picks the shape: a labelled sidebar on wide screens, an icon rail in between,
  * and a scrolling strip on narrow ones. `active` is null while the Guide covers the tabs.
  */
-export function SideNav({ active, onSelect }: { active: Tab | null; onSelect: (t: Tab) => void }) {
+export function SideNav({ active, onSelect, offline = false }: { active: Tab | null; onSelect: (t: Tab) => void; offline?: boolean }) {
   const ref = useRef<HTMLElement>(null);
   // On narrow screens the nav is a sideways-scrolling strip: keep the open section in view.
   useEffect(() => {
@@ -104,20 +115,23 @@ export function SideNav({ active, onSelect }: { active: Tab | null; onSelect: (t
               {g.title}
             </div>
           )}
-          {g.tabs.map((t) => (
-            <button
-              key={t}
-              className={active === t ? 'on' : ''}
-              aria-current={active === t ? 'page' : undefined}
-              onClick={() => onSelect(t)}
-              title={t}
-            >
-              <svg className="sidenav-icon" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                {ICONS[t]}
-              </svg>
-              <span className="sidenav-label">{t}</span>
-            </button>
-          ))}
+          {g.tabs.map((t) => {
+            const hwOnly = offline && !OFFLINE_TABS.has(t);
+            return (
+              <button
+                key={t}
+                className={`${active === t ? 'on' : ''}${hwOnly ? ' hw-only' : ''}`}
+                aria-current={active === t ? 'page' : undefined}
+                onClick={() => onSelect(t)}
+                title={hwOnly ? `${t} (connect keyboard to configure)` : t}
+              >
+                <svg className="sidenav-icon" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  {ICONS[t]}
+                </svg>
+                <span className="sidenav-label">{t}</span>
+              </button>
+            );
+          })}
         </div>
       ))}
     </nav>

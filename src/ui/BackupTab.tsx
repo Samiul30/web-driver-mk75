@@ -11,10 +11,11 @@ export function BackupTab({ api }: { api: DeviceApi }) {
   const log = useDeviceLog();
   const file = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<BackupFile | null>(null);
-
-  if (!snap || !dev) return null;
+  const connected = !!snap && !!dev;
 
   const exportBackup = () =>
+    snap &&
+    dev &&
     api.run('Preparing backup', async () => {
       // Optional layout-B blocks aren't in the snapshot; read each safely so one failed read never aborts the backup.
       let side: SideLights | undefined;
@@ -72,6 +73,8 @@ export function BackupTab({ api }: { api: DeviceApi }) {
 
   const restore = () =>
     pending &&
+    dev &&
+    snap &&
     api.run('Restoring backup', async () => {
       const res = await restoreBackup(dev, snap, pending);
       api.setSnap(res.snap);
@@ -91,7 +94,7 @@ export function BackupTab({ api }: { api: DeviceApi }) {
           per-key colours, macros, profiles and browser settings before experimenting.
         </p>
         <div className="actions">
-          <button className="primary" onClick={exportBackup} disabled={!!api.busy}>
+          <button className="primary" onClick={exportBackup} disabled={!connected || !!api.busy} title={!connected ? 'Connect your MK75 to download a backup' : undefined}>
             Download backup
           </button>
           <button onClick={() => file.current?.click()}>Load backup…</button>
@@ -100,7 +103,8 @@ export function BackupTab({ api }: { api: DeviceApi }) {
         {pending && (
           <div className="confirm">
             <p>
-              Restore backup from <b>{new Date(pending.created).toLocaleString()}</b>? This overwrites lighting, palette, key mapping
+              Backup from <b>{new Date(pending.created).toLocaleString()}</b> is valid
+              {connected ? ' — overwrite lighting, palette, key mapping' : ' — connect your MK75 to restore lighting, palette, key mapping'}
               {[
                 pending.fnLayer && 'Fn layer',
                 pending.perKey && Object.keys(pending.perKey).length > 0 && 'per-key colours',
@@ -110,22 +114,24 @@ export function BackupTab({ api }: { api: DeviceApi }) {
                 .filter(Boolean)
                 .map((x) => `, ${x}`)
                 .join('')}
-              .
+              {connected ? '?' : '.'}
             </p>
             <div className="actions">
-              <button className="danger" onClick={restore} disabled={!!api.busy}>
+              <button className="danger" onClick={restore} disabled={!connected || !!api.busy} title={!connected ? 'Connect your MK75 to restore' : undefined}>
                 Restore to keyboard
               </button>
               <button onClick={() => setPending(null)}>Cancel</button>
             </div>
           </div>
         )}
-        <details>
-          <summary>Raw blocks</summary>
-          <pre className="mono small">
-            {`profile  (83/03 b6) ${toHex(snap.profile).slice(0, 96)}…\nmatrix   (84/04 d4) ${toHex(snap.matrix).slice(0, 96)}…\nrgbTable (88/08 b8) ${toHex(snap.rgbTable).slice(0, 96)}…`}
-          </pre>
-        </details>
+        {snap && (
+          <details>
+            <summary>Raw blocks</summary>
+            <pre className="mono small">
+              {`profile  (83/03 b6) ${toHex(snap.profile).slice(0, 96)}…\nmatrix   (84/04 d4) ${toHex(snap.matrix).slice(0, 96)}…\nrgbTable (88/08 b8) ${toHex(snap.rgbTable).slice(0, 96)}…`}
+            </pre>
+          </details>
+        )}
       </section>
 
       <section className="card">
@@ -133,7 +139,7 @@ export function BackupTab({ api }: { api: DeviceApi }) {
           <h2>HID log</h2>
           <div className="row">
             <button onClick={() => window.dispatchEvent(new Event('mk75:report'))}>Report an Issue</button>
-            <button onClick={api.refresh} disabled={!!api.busy}>
+            <button onClick={api.refresh} disabled={!connected || !!api.busy}>
               Re-read device
             </button>
           </div>

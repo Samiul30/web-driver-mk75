@@ -29,10 +29,11 @@ import { SharedPresetBanner } from './ui/SharedPresetBanner';
 import { readSession, useDevice } from './ui/useDevice';
 import { useBattery } from './ui/batteryStore';
 import { BatteryIcon } from './ui/BatteryIcon';
+import { dirtyStore, useDirtyState } from './ui/dirtyStore';
 import { EcoReactor, ecoStore, useEcoActive, useEcoBanner } from './ui/ecoStore';
 import { GameModeToggle } from './ui/GameModeToggle';
 import { LiveReactor, liveStore, useLiveHeader } from './ui/liveStore';
-import { SideNav, TABS, type Tab } from './ui/SideNav';
+import { OFFLINE_TABS, SideNav, TABS, type Tab } from './ui/SideNav';
 
 /** One theme per official MK75 colourway (product page): case / keycap colours for the swatch. */
 const THEMES = [
@@ -157,7 +158,9 @@ export default function App() {
   const ecoBanner = useEcoBanner();
   const ecoBlocked = ecoStore.recoveryBlocked(api.dev);
   const liveHeader = useLiveHeader();
+  const dirtyState = useDirtyState();
   const [tab, setTab] = useState<Tab>(readTab);
+  const [offlineOpen, setOfflineOpen] = useState(false);
   const [testerOnly, setTesterOnly] = useState(false);
   const [guideOpen, setGuideOpen] = useState(() => load(session, GUIDE_KEY) === '1');
   useEffect(() => save(local, TAB_KEY, tab), [tab]);
@@ -228,12 +231,36 @@ export default function App() {
     };
   }, [supported]);
 
-  /** Open a section (closes the Guide). The sidebar stays on screen while scrolling, so a section starts at its top. */
+  // Warn on page close/refresh while the current tab has unsaved changes (unless PWA update reload bypassed it).
+  useEffect(() => {
+    if (!dirtyState.dirtyTab) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyStore.isUnloadBypassed()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirtyState.dirtyTab]);
+
+  /** Open a section (closes the Guide). Guards unsaved edits before switching tabs. */
   const openTab = (t: Tab) => {
-    setTab(t);
-    setGuideOpen(false);
-    if (window.scrollY > 0) window.scrollTo({ top: 0 });
+    dirtyStore.requestNavigation(t, () => {
+      setTab(t);
+      setGuideOpen(false);
+      if (window.scrollY > 0) window.scrollTo({ top: 0 });
+    });
   };
+
+  const openOffline = (startTab?: Tab) => {
+    const target = startTab ?? (OFFLINE_TABS.has(tab) ? tab : 'Profiles');
+    setTab(target);
+    setTesterOnly(false);
+    setGuideOpen(false);
+    setOfflineOpen(true);
+  };
+
+  const showShell = !!api.dev || offlineOpen;
 
   const guide = (
     <PartBoundary resetKey="guide">
@@ -244,7 +271,7 @@ export default function App() {
   );
 
   return (
-    <div className={api.dev ? 'app wide' : 'app'}>
+    <div className={showShell ? 'app wide' : 'app'}>
       <EcoReactor api={api} />
       <LiveReactor api={api} />
       <header className="top">
@@ -342,6 +369,25 @@ export default function App() {
         </div>
       )}
       {api.busy && <div className="banner busy">{api.busy}…</div>}
+      {dirtyState.pending && (
+        <div className="banner busy" role="alert">
+          You have unsaved changes on <b>{dirtyState.pending.from}</b>. Discard and switch to <b>{dirtyState.pending.to}</b>?{' '}
+          <button className="danger small" style={{ marginLeft: 8 }} onClick={() => dirtyStore.confirmNavigation()}>
+            Discard &amp; switch
+          </button>
+          <button className="small" style={{ marginLeft: 6 }} onClick={() => dirtyStore.cancelNavigation()}>
+            Stay
+          </button>
+        </div>
+      )}
+      {!api.dev && offlineOpen && (
+        <div className="banner busy">
+          Offline mode — viewing data saved in this browser. Connect your MK75 to write changes.{' '}
+          <button className="small" style={{ marginLeft: 8 }} onClick={() => dirtyStore.requestNavigation('welcome', () => setOfflineOpen(false))}>
+            Back to welcome
+          </button>
+        </div>
+      )}
       {ecoActive && ecoBanner && !ecoBlocked && (
         <div className="banner busy">
           Battery {ecoActive.level}%: eco mode is on.{' '}
@@ -366,9 +412,9 @@ export default function App() {
         </div>
       )}
 
-      {guideOpen && !api.dev ? (
+      {guideOpen && !showShell ? (
         guide
-      ) : !api.dev && testerOnly ? (
+      ) : !showShell && testerOnly ? (
         <main className="stack">
           <button onClick={() => setTesterOnly(false)} style={{ alignSelf: 'flex-start' }}>
             ← Back
@@ -379,7 +425,7 @@ export default function App() {
             </Suspense>
           </PartBoundary>
         </main>
-      ) : !api.dev ? (
+      ) : !showShell ? (
         <main className="welcome">
           <div className="hero-kb">
             <Keyboard selected={new Set()} onSelect={() => {}} />
@@ -412,6 +458,10 @@ export default function App() {
               </div>
             )}
             <div className="row">
+              <span className="muted small">Saved profiles, macros or battery history?</span>
+              <button onClick={() => openOffline()}>Explore offline / saved data</button>
+            </div>
+            <div className="row">
               <span className="muted small">Just swapped switches?</span>
               <button onClick={() => setTesterOnly(true)}>Open key tester</button>
             </div>
@@ -432,25 +482,44 @@ export default function App() {
       ) : (
         <div className="shell">
           {/* Stays beside the Guide too (nothing highlighted); picking a section closes the Guide. */}
-          <SideNav active={guideOpen ? null : tab} onSelect={openTab} />
+          <SideNav active={guideOpen ? null : tab} onSelect={openTab} offline={!api.dev} />
           {guideOpen ? (
             guide
           ) : (
             <main className="shell-main">
               <PartBoundary resetKey={tab}>
                 <Suspense fallback={<PartLoading label={tab} />}>
-                  {tab === 'Profiles' && <ProfilesTab api={api} />}
-                  {tab === 'Game mode' && <GameModeTab api={api} />}
-                  {tab === 'Lighting' && <LightingTab api={api} />}
-                  {tab === 'Per-key RGB' && <PerKeyTab api={api} />}
-                  {tab === 'Side lights' && <SideLightsTab api={api} />}
-                  {tab === 'Live effects' && <LiveTab api={api} />}
-                  {tab === 'Key mapping' && <KeymapTab api={api} />}
-                  {tab === 'Macros' && <MacrosTab api={api} />}
-                  {tab === 'Key tester' && <TesterTab api={api} />}
-                  {tab === 'Device' && <DeviceTab api={api} battery={battery} onOpenBattery={() => openTab('Battery')} />}
-                  {tab === 'Battery' && <BatteryTab api={api} />}
-                  {tab === 'Backup & log' && <BackupTab api={api} />}
+                  {!api.dev && !OFFLINE_TABS.has(tab) ? (
+                    <section className="card">
+                      <h2>{tab}</h2>
+                      <p className="muted">Connect your MK75 keyboard to read and configure {tab.toLowerCase()}.</p>
+                      <div className="actions">
+                        <button className="primary" onClick={api.connect} disabled={!supported || !!api.busy}>
+                          Connect keyboard
+                        </button>
+                        {canReconnect && (
+                          <button onClick={api.reconnect} disabled={!!api.busy}>
+                            Reconnect MK75
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  ) : (
+                    <>
+                      {tab === 'Profiles' && <ProfilesTab api={api} />}
+                      {tab === 'Game mode' && <GameModeTab api={api} />}
+                      {tab === 'Lighting' && <LightingTab api={api} />}
+                      {tab === 'Per-key RGB' && <PerKeyTab api={api} />}
+                      {tab === 'Side lights' && <SideLightsTab api={api} />}
+                      {tab === 'Live effects' && <LiveTab api={api} />}
+                      {tab === 'Key mapping' && <KeymapTab api={api} />}
+                      {tab === 'Macros' && <MacrosTab api={api} />}
+                      {tab === 'Key tester' && <TesterTab api={api} />}
+                      {tab === 'Device' && <DeviceTab api={api} battery={battery} onOpenBattery={() => openTab('Battery')} />}
+                      {tab === 'Battery' && <BatteryTab api={api} />}
+                      {tab === 'Backup & log' && <BackupTab api={api} />}
+                    </>
+                  )}
                 </Suspense>
               </PartBoundary>
             </main>

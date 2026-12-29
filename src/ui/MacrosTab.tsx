@@ -24,6 +24,7 @@ import {
 } from '../protocol/macro';
 import { splitText, textToEvents } from '../protocol/textMacro';
 import { macroStore, newId, useMacros } from './macroStore';
+import { useDirtyGuard } from './dirtyStore';
 import { saveKeysAndMacros } from './saveKeys';
 import type { DeviceApi } from './useDevice';
 
@@ -154,7 +155,8 @@ export function MacrosTab({ api }: { api: DeviceApi }) {
 
   const slotBytes = editing ? macroBytes(editing.events) : 0;
   const entryStoreBytes = editing ? macroEntryStoreBytes(editing) : 0;
-  const dirty = editing && JSON.stringify(store.macros.find((m) => m.id === editing.id)) !== JSON.stringify(editing);
+  const dirty = !!editing && JSON.stringify(store.macros.find((m) => m.id === editing.id)) !== JSON.stringify(editing);
+  useDirtyGuard('Macros', dirty);
   const assignedCount = Object.keys(store.assignments).length;
   const assignedIds = new Set(Object.values(store.assignments).map((a) => a.macroId));
   const storeUsed = format === 'store' ? macroStoreBytes(store.macros.filter((m) => assignedIds.has(m.id))) : null;
