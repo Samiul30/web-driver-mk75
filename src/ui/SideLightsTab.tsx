@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SideLights } from '../protocol/device';
+import { hex } from '../protocol/lighting';
+import { sideLightPreviewFrame } from '../protocol/perKeyTools';
 import type { DeviceApi } from './useDevice';
 
 /**
@@ -135,6 +137,17 @@ export function SideLightsTab({ api }: { api: DeviceApi }) {
           The light bars on both sides of the keyboard. Each change is sent right away; the keyboard blinks its lights once while it applies it.
         </p>
 
+        {cur && (
+          <SideLightPreview
+            state={{
+              mode: cur.mode,
+              colour: cur.colour,
+              brightness: draft.brightness ?? cur.brightness,
+              speed: draft.speed ?? cur.speed,
+            }}
+          />
+        )}
+
         <div className="field">
           <span className="field-l">
             Mode <b>{cur ? (SIDE_MODE_NAMES[cur.mode] ?? `code ${cur.mode}`) : '…'}</b>
@@ -212,5 +225,45 @@ function Shortcuts() {
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Live animated top-down silhouette preview of both side-light bars (honours prefers-reduced-motion). */
+function SideLightPreview({ state }: { state: SideLights }) {
+  const [segs, setSegs] = useState(() => sideLightPreviewFrame(state, 0, 8));
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  useEffect(() => {
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || state.mode === 0 || state.mode === 3) {
+      setSegs(sideLightPreviewFrame(state, 0, 8));
+      return;
+    }
+    let raf = 0;
+    const t0 = performance.now();
+    const step = (now: number) => {
+      setSegs(sideLightPreviewFrame(stateRef.current, (now - t0) / 1000, 8));
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [state.mode, state.colour, state.brightness, state.speed]);
+
+  return (
+    <svg className="side-preview" viewBox="0 0 260 92" role="img" aria-label={`Side lights preview: ${SIDE_MODE_NAMES[state.mode] ?? 'custom'}`}>
+      <rect x={24} y={8} width={212} height={76} rx={10} className="kb-case" />
+      <rect x={32} y={16} width={196} height={60} rx={6} className="kb-plate" />
+      {segs.map((rgb, i) => {
+        const y = 14 + i * 8;
+        const fill = state.mode === 0 ? 'var(--surface-2)' : hex(rgb);
+        return (
+          <g key={i}>
+            <rect x={12} y={y} width={7} height={7} rx={2} fill={fill} />
+            <rect x={241} y={y} width={7} height={7} rx={2} fill={fill} />
+          </g>
+        );
+      })}
+    </svg>
   );
 }
