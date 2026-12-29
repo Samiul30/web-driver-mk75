@@ -12,6 +12,8 @@ export interface DeviceCaps {
   paletteIndex: boolean;
   /** Battery level can be read. */
   battery: boolean;
+  /** Supports extra layout-B mouse codes (double/triple click, scroll up/down). */
+  mouseExtras?: boolean;
 }
 
 /**
@@ -118,6 +120,12 @@ export interface Mk75Device {
   /** Keymap layer 1 (Fn held), wired view like readKeyMatrix. Layout B boards only. */
   readFnLayer?(): Promise<Uint8Array>;
   writeFnLayer?(m: Uint8Array): Promise<void>;
+  /** Keymap layer 3 (Tap/Hold), wired view like readKeyMatrix. Layout B boards only. */
+  readTapLayer?(): Promise<Uint8Array>;
+  writeTapLayer?(m: Uint8Array): Promise<void>;
+  /** Tap/Hold threshold byte (layout B LED-block byte 0x16, 0..255). */
+  readTapThreshold?(): Promise<number>;
+  writeTapThreshold?(v: number): Promise<void>;
   writeSettings?(s: Partial<KeyboardSettings>): Promise<void>;
   /** Side light bars (layout B boards only). Writes change only the given fields' bytes. */
   readSideLights?(): Promise<SideLights>;

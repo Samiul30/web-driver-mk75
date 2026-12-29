@@ -14,7 +14,6 @@ Table columns: # · Feature · Group · Priority · Effort · Needs hardware?. E
 
 | # | Feature | Group | Priority | Effort | Needs hardware? |
 |---|---|---|---|---|---|
-| [08](08-tap-hold-and-mouse-extras.md) | Layout B Tap/Hold layer (layer 3) + threshold (`0x16`) and extra mouse actions (scroll, double/triple click) | Protocol / Keys | P2 | M | Yes |
 | [09](09-desktop-tray-and-app-switching.md) | Desktop tray app: per-app profile/Game mode switching, rich tray menu + battery tooltip, live auto-resume (needs 02), smarter HID selection | Desktop app | P2 | M | Verify only |
 
 ## Not possible in a browser (don't plan these)

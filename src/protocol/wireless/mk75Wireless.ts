@@ -139,7 +139,12 @@ export class Mk75Wireless implements Mk75Device {
   ) {
     this.kind = flavour === 'g5wired' ? 'wired' : 'wireless';
     this.connection = flavour === 'g5wired' ? 'usb' : 'wireless';
-    this.caps = { macros: flavour === 'combo' ? false : 'store', paletteIndex: flavour === 'g5wired', battery: flavour !== 'combo' };
+    this.caps = {
+      macros: flavour === 'combo' ? false : 'store',
+      paletteIndex: flavour === 'g5wired',
+      battery: flavour !== 'combo',
+      mouseExtras: true,
+    };
     this.simulated = link.io.name.startsWith('Simulated');
     this.transport = {
       name: `${link.io.name}`,
@@ -361,6 +366,26 @@ export class Mk75Wireless implements Mk75Device {
   }
   writeFnLayer(m: Uint8Array): Promise<void> {
     return this.writeLayer(1, m);
+  }
+  /** Keymap layer 3: Tap/Hold layer on Layout B boards (spec_wireless.md §4.4). */
+  readTapLayer(): Promise<Uint8Array> {
+    return this.readLayer(3);
+  }
+  writeTapLayer(m: Uint8Array): Promise<void> {
+    return this.writeLayer(3, m);
+  }
+  /** Layout B LED-block byte 0x16: Tap/Hold timing threshold (0..255). */
+  async readTapThreshold(): Promise<number> {
+    return (await this.readLedRaw())[0x16];
+  }
+  writeTapThreshold(v: number): Promise<void> {
+    return this.exclusive(async () => {
+      if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError('Tap/hold threshold must be 0..255');
+      const raw = await this.readLedRaw();
+      raw[0x16] = v;
+      await this.wait(60);
+      await this.write(this.ops.setLed, 0, raw);
+    });
   }
 
   // ---------------------------------------------------------------- palette / per-key

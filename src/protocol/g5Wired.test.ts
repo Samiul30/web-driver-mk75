@@ -132,7 +132,7 @@ describe('Mk75G5Wired profile', () => {
     const dev = new Mk75G5Wired(new FakeG5(), fast);
     expect(dev.kind).toBe('wired');
     expect(dev.connection).toBe('usb');
-    expect(dev.caps).toEqual({ macros: 'store', paletteIndex: true, battery: true });
+    expect(dev.caps).toEqual({ macros: 'store', paletteIndex: true, battery: true, mouseExtras: true });
     expect(dev.canStream).toBe(true);
   });
 

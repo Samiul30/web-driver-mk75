@@ -9,6 +9,7 @@ import {
   getKeyCode,
   HID_KEYS,
   HID_MODIFIERS,
+  LAYOUT_B_MOUSE_BUTTONS,
   MOD,
   MOUSE_BUTTONS,
   setKeyCode,
@@ -57,11 +58,12 @@ function defaultAction(index: number): KeyAction | null {
 }
 
 const FN_INDEX = MK75_KEYS.find((k) => k.vk === 0xfa)?.index;
-/** The Fn layer as this browser first read it, for "Restore Fn layer". */
+/** The Fn and Tap/Hold layers as this browser first read them, for one-click Restore. */
 const FN_FIRST = 'mk75.fnlayer.first';
-const loadFnFirst = () => {
+const TAP_FIRST = 'mk75.taplayer.first';
+const loadFirst = (key: string) => {
   try {
-    const h = localStorage.getItem(FN_FIRST);
+    const h = localStorage.getItem(key);
     return h ? fromHex(h) : null;
   } catch {
     return null;
@@ -93,9 +95,12 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   const importFile = useRef<HTMLInputElement>(null);
   const [layoutId, setLayoutId] = useState('qwerty');
   const [tweaks, setTweaks] = useState<LayoutTweaks>({});
-  const [layer, setLayer] = useState<0 | 1>(0);
+  const [layer, setLayer] = useState<0 | 1 | 3>(0);
   const [fnBase, setFnBase] = useState<Uint8Array | null>(null);
-  const base = layer === 1 ? fnBase : (snap?.matrix ?? null);
+  const [tapBase, setTapBase] = useState<Uint8Array | null>(null);
+  const [tapThreshold, setTapThreshold] = useState<number | null>(null);
+  const [tapThresholdSaved, setTapThresholdSaved] = useState<number | null>(null);
+  const base = layer === 1 ? fnBase : layer === 3 ? tapBase : (snap?.matrix ?? null);
 
   useEffect(() => {
     setMatrix(base);
@@ -159,7 +164,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
   function assign(a: KeyAction) {
     if (index === undefined || isFn || !matrix || !dev || !snap) return;
     const m = setKeyCode(matrix, index, encodeAction(a));
-    if (layer === 1) return setMatrix(m); // macro assignments belong to the base layer
+    if (layer !== 0) return setMatrix(m); // macro assignments belong to the base layer
     let nextDraft = draftAssignments;
     if (draftAssignments[index]) {
       nextDraft = { ...draftAssignments };
@@ -187,7 +192,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
     return describeAction(a);
   };
   const foreignMacros =
-    layer === 1 ? [] : MK75_KEYS.filter((k) => decodeAction(getKeyCode(matrix, k.index)).kind === 'macro' && !draftAssignments[k.index]);
+    layer !== 0 ? [] : MK75_KEYS.filter((k) => decodeAction(getKeyCode(matrix, k.index)).kind === 'macro' && !draftAssignments[k.index]);
 
   const save = () =>
     layer === 1
@@ -196,10 +201,16 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
           setFnBase(await dev.readFnLayer!());
           api.push({ dir: 'info', text: `Fn layer saved (${changed.size} key${changed.size > 1 ? 's' : ''})` });
         })
-      : api.run('Saving key mapping', async () => {
-          await saveKeysAndMacros(api, matrix, draftAssignments);
-          setDraftAssignments({ ...macroStore.get().assignments });
-        });
+      : layer === 3
+        ? api.run('Saving Tap/Hold layer', async () => {
+            await dev.writeTapLayer!(matrix);
+            setTapBase(await dev.readTapLayer!());
+            api.push({ dir: 'info', text: `Tap/Hold layer saved (${changed.size} key${changed.size > 1 ? 's' : ''})` });
+          })
+        : api.run('Saving key mapping', async () => {
+            await saveKeysAndMacros(api, matrix, draftAssignments);
+            setDraftAssignments({ ...macroStore.get().assignments });
+          });
 
   const profileDiffers = (p: KeymapProfile): boolean => {
     try {
@@ -273,20 +284,47 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
     }
   };
 
-  const switchLayer = (l: 0 | 1) =>
+  const switchLayer = (l: 0 | 1 | 3) =>
     l === 0
       ? setLayer(0)
-      : api.run('Reading Fn layer', async () => {
-          const fn = await dev.readFnLayer!();
-          try {
-            if (!localStorage.getItem(FN_FIRST)) localStorage.setItem(FN_FIRST, toHex(fn));
-          } catch {
-            /* restore just won't be offered */
-          }
-          setFnBase(fn);
-          setLayer(1);
-        });
-  const fnFirst = layer === 1 ? loadFnFirst() : null;
+      : l === 1
+        ? api.run('Reading Fn layer', async () => {
+            const fn = await dev.readFnLayer!();
+            try {
+              if (!localStorage.getItem(FN_FIRST)) localStorage.setItem(FN_FIRST, toHex(fn));
+            } catch {
+              /* restore just won't be offered */
+            }
+            setFnBase(fn);
+            setLayer(1);
+          })
+        : api.run('Reading Tap/Hold layer', async () => {
+            const tap = await dev.readTapLayer!();
+            try {
+              if (!localStorage.getItem(TAP_FIRST)) localStorage.setItem(TAP_FIRST, toHex(tap));
+            } catch {
+              /* restore just won't be offered */
+            }
+            if (dev.readTapThreshold) {
+              const th = await dev.readTapThreshold();
+              setTapThreshold(th);
+              setTapThresholdSaved(th);
+            }
+            setTapBase(tap);
+            setLayer(3);
+          });
+  const fnFirst = layer === 1 ? loadFirst(FN_FIRST) : null;
+  const tapFirst = layer === 3 ? loadFirst(TAP_FIRST) : null;
+  const saveTapThreshold = () =>
+    tapThreshold !== null &&
+    dev.writeTapThreshold &&
+    api.run('Saving tap/hold threshold', async () => {
+      await dev.writeTapThreshold!(tapThreshold);
+      const back = await dev.readTapThreshold!();
+      setTapThreshold(back);
+      setTapThresholdSaved(back);
+      api.push({ dir: 'info', text: `Tap/Hold threshold saved (${back})` });
+    });
 
   /** Preview a hardware layout + tweaks on the pending matrix (saved with the normal Save button). */
   function previewLayout(id = layoutId, t = tweaks) {
@@ -449,7 +487,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
 
       <section className="card">
         <header className="card-h">
-          <h2>Key mapping ({layer === 1 ? 'Fn layer' : 'base layer'})</h2>
+          <h2>Key mapping ({layer === 1 ? 'Fn layer' : layer === 3 ? 'Tap / Hold layer' : 'base layer'})</h2>
           <span className="muted">{changed.size ? `${changed.size} unsaved change${changed.size > 1 ? 's' : ''}` : 'Select a key to remap it.'}</span>
         </header>
         <Keyboard
@@ -463,7 +501,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
           highlight={(k) => changed.has(k.index)}
           sublabel={(k) => {
             if (k.index === FN_INDEX) return undefined;
-            if (layer === 1) return getKeyCode(matrix, k.index) ? describe(k.index) : undefined;
+            if (layer !== 0) return getKeyCode(matrix, k.index) ? describe(k.index) : undefined;
             const a = decodeAction(getKeyCode(matrix, k.index));
             const d = defaultAction(k.index);
             return d && encodeAction(d) === encodeAction(a) ? undefined : describe(k.index);
@@ -478,12 +516,45 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
             <button className={layer === 1 ? 'primary' : ''} disabled={!!changed.size || !!api.busy} onClick={() => switchLayer(1)}>
               Fn layer
             </button>
+            {dev.readTapLayer && (
+              <button className={layer === 3 ? 'primary' : ''} disabled={!!changed.size || !!api.busy} onClick={() => switchLayer(3)}>
+                Tap / Hold
+              </button>
+            )}
             <span className="likely">experimental</span>
             {layer === 1 && (
               <span className="hint">
                 What each key does while Fn is held. Mode, pairing and battery keys are locked so you can't lose them.
               </span>
             )}
+            {layer === 3 && (
+              <span className="hint">
+                Layout B layer 3 (Tap / Hold). Protected firmware cells stay locked, and Restore Tap layer reverts to the original read.
+              </span>
+            )}
+          </div>
+        )}
+        {layer === 3 && tapThreshold !== null && dev.writeTapThreshold && (
+          <div className="row">
+            <label className="chk">
+              Tap/Hold threshold (byte 0x16):{' '}
+              <input
+                type="range"
+                min={0}
+                max={255}
+                value={tapThreshold}
+                onChange={(e) => setTapThreshold(Number(e.target.value))}
+                style={{ width: 140 }}
+              />
+              <b>{tapThreshold}</b>
+            </label>
+            <button
+              className="primary"
+              disabled={tapThreshold === tapThresholdSaved || !!api.busy}
+              onClick={saveTapThreshold}
+            >
+              Save threshold
+            </button>
           </div>
         )}
         {layer === 0 && <div className="layout-row">
@@ -544,6 +615,11 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
           {fnFirst && base && fnFirst.some((b, i) => b !== base[i]) && (
             <button onClick={() => setMatrix(fnFirst)} title="The Fn layer as this browser first read it from the keyboard">
               Restore Fn layer
+            </button>
+          )}
+          {tapFirst && base && tapFirst.some((b, i) => b !== base[i]) && (
+            <button onClick={() => setMatrix(tapFirst)} title="The Tap/Hold layer as this browser first read it from the keyboard">
+              Restore Tap layer
             </button>
           )}
         </div>
@@ -660,7 +736,14 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
                 </div>
               </div>
               <Picker label="Media" items={CONSUMER_KEYS.map((c) => ({ label: c.label, a: { kind: 'consumer', usage: c.usage } as KeyAction }))} onPick={assign} />
-              <Picker label="Mouse" items={MOUSE_BUTTONS.map((l, i) => ({ label: l, a: { kind: 'mouse', button: i } as KeyAction }))} onPick={assign} />
+              <Picker
+                label="Mouse"
+                items={[
+                  ...MOUSE_BUTTONS.map((l, i) => ({ label: l, a: { kind: 'mouse', button: i } as KeyAction })),
+                  ...(dev.caps.mouseExtras ? LAYOUT_B_MOUSE_BUTTONS.map((m) => ({ label: m.label, a: { kind: 'mouse', button: m.button } as KeyAction })) : []),
+                ]}
+                onPick={assign}
+              />
               {layer === 0 && <div className="field">
                 <span className="field-l">Macro</span>
                 {!dev.caps.macros ? (
@@ -694,7 +777,7 @@ export function KeymapTab({ api }: { api: DeviceApi }) {
               <div className="row">
                 <button onClick={() => assign({ kind: 'disabled' })}>Disable key</button>
                 <button
-                  hidden={layer === 1}
+                  hidden={layer !== 0}
                   disabled={!defaultAction(index)}
                   onClick={() => {
                     const d = defaultAction(index);
