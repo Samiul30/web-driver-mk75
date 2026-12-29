@@ -45,7 +45,7 @@ const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, m
 
 export class G5WiredLink implements LayoutBLink {
   private queue: Promise<unknown> = Promise.resolve();
-  readonly io: { readonly name: string };
+  readonly io: { readonly name: string; owns?(device: HIDDevice): boolean };
 
   constructor(
     private t: FeatureTransport,
@@ -53,7 +53,7 @@ export class G5WiredLink implements LayoutBLink {
     private delayMs = 20,
     private setLedDelayMs = delayMs > 0 ? 130 : 0,
   ) {
-    this.io = { name: t.name };
+    this.io = { name: t.name, owns: t.owns ? (d) => t.owns!(d) : undefined };
   }
 
   /** The firmware handles one transaction at a time. */

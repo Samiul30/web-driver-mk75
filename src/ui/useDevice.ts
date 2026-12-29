@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MK75_KEYS } from '../device/mk75Layout';
-import { MK75_FILTERS, openMk75, requestMk75 } from '../protocol/connect';
+import { isMk75HidDevice, openMk75, requestMk75 } from '../protocol/connect';
 import { connectionLabel, type Mk75Device } from '../protocol/device';
 import { Mk75 } from '../protocol/mk75';
 import { WirelessLink } from '../protocol/wireless/link';
@@ -74,6 +74,30 @@ function writeSession(v: SessionKind | null) {
   }
 }
 
+/**
+ * Serialises async device actions and keeps the busy label active until every queued action settles,
+ * so overlapping UI clicks and background triggers (e.g. Eco mode or tab-mount reads) never race or clear busy early.
+ */
+export function createRunQueue(onBusy: (label: string | null) => void) {
+  let tail: Promise<unknown> = Promise.resolve();
+  let pending = 0;
+  return function enqueue<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    pending++;
+    if (pending === 1) onBusy(label);
+    const next = tail.then(async () => {
+      onBusy(label);
+      try {
+        return await fn();
+      } finally {
+        pending--;
+        if (pending === 0) onBusy(null);
+      }
+    });
+    tail = next.catch(() => undefined);
+    return next;
+  };
+}
+
 export const deviceLogStore = (() => {
   let entries: LogLine[] = [];
   const subs = new Set<() => void>();
@@ -110,26 +134,26 @@ export function useDevice() {
   const [snap, setSnap] = useState<DeviceSnapshot | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const runQueueRef = useRef<ReturnType<typeof createRunQueue> | null>(null);
+  if (!runQueueRef.current) runQueueRef.current = createRunQueue(setBusy);
 
   const push = useCallback((l: Omit<LogLine, 't'>) => {
     deviceLogStore.push(l);
   }, []);
 
   const run = useCallback(
-    async <T,>(label: string, fn: () => Promise<T>): Promise<T | undefined> => {
-      setBusy(label);
-      setError(null);
-      try {
-        return await fn();
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        setError(msg);
-        push({ dir: 'error', text: `${label}: ${msg}` });
-        return undefined;
-      } finally {
-        setBusy(null);
-      }
-    },
+    <T,>(label: string, fn: () => Promise<T>): Promise<T | undefined> =>
+      runQueueRef.current!(label, async () => {
+        setError(null);
+        try {
+          return await fn();
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          setError(msg);
+          push({ dir: 'error', text: `${label}: ${msg}` });
+          return undefined;
+        }
+      }),
     [push],
   );
 
@@ -183,14 +207,7 @@ export function useDevice() {
   const grantedDevices = useCallback(async (): Promise<HIDDevice[]> => {
     if (typeof navigator === 'undefined' || !('hid' in navigator)) return [];
     const all = await navigator.hid.getDevices();
-    return all.filter((d) =>
-      MK75_FILTERS.some(
-        (f) =>
-          (f.vendorId === undefined || f.vendorId === d.vendorId) &&
-          (f.productId === undefined || f.productId === d.productId) &&
-          (f.usagePage === undefined || d.collections.some((c) => c.usagePage === f.usagePage && (f.usage === undefined || c.usage === f.usage))),
-      ),
-    );
+    return all.filter(isMk75HidDevice);
   }, []);
 
   const reconnect = useCallback(
@@ -235,8 +252,13 @@ export function useDevice() {
   /** `unplugged`: the keyboard went away by itself, so a refresh should still try to reopen it. */
   const disconnect = useCallback(async (unplugged = false) => {
     if (!unplugged) writeSession(null);
-    await dev?.transport.close();
+    try {
+      await dev?.transport.close();
+    } catch {
+      /* device handle may already be gone after unplug */
+    }
     setDev(null);
+    setModelId(null);
     setSnap(null);
     push({ dir: 'info', text: 'Disconnected' });
   }, [dev, push]);

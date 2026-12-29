@@ -7,13 +7,15 @@
  *    reports, issues #32/#35/#50), so we also stop waiting sooner once a burst has ended: 1 s for the first packet,
  *    150 ms between packets, with varied retry delays and periodic settle pauses to break repeating drop patterns.
  */
-import { chunk, parsePacket, PKT_DATA, type Packet } from './packet';
+import { checksum, chunk, parsePacket, PKT_DATA, PKT_LEN, type Packet } from './packet';
 
 export interface ReportIO {
   /** Send an output report; `body` = 19 bytes after the report ID. */
   send(reportId: number, body: Uint8Array): Promise<void>;
   /** Subscribe to input reports (body after the report ID). Returns an unsubscribe function. */
   onInput(cb: (reportId: number, body: Uint8Array) => void): () => void;
+  /** True if `device` is the WebHID handle backing this link (used to filter disconnect events). */
+  owns?(device: HIDDevice): boolean;
   close(): Promise<void>;
   readonly name: string;
 }
@@ -74,6 +76,8 @@ export class WirelessLink {
   private queue: Promise<unknown> = Promise.resolve();
   private waiters: ((p: Packet) => boolean)[] = [];
   private unsub: () => void;
+  /** Incoming reports ignored because they were truncated, invalid (0xFF), or failed the checksum check. */
+  badChecksums = 0;
 
   constructor(
     readonly io: ReportIO,
@@ -96,10 +100,20 @@ export class WirelessLink {
     },
   ) {
     this.unsub = io.onInput((id, body) => {
+      // 0xFF marks an invalid wireless report in the vendor protocol; count and drop it.
+      if (id === 0xff) {
+        this.badChecksums++;
+        return;
+      }
       // The same HID interface can expose other input reports. Ignore anything outside the
       // configuration route (0x15 Combo receivers may also answer on 0x13).
       if (id !== reportId && id !== 0x13) return;
       this.log?.('in', body);
+      // Verify packet framing and wire checksum before merging into a read block that may later be written to flash.
+      if (body.length < PKT_LEN || checksum(id, body) !== body[18]) {
+        this.badChecksums++;
+        return;
+      }
       const p = parsePacket(body);
       this.waiters = this.waiters.filter((w) => !w(p));
     });
