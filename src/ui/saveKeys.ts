@@ -1,7 +1,7 @@
 import type { DeviceCaps } from '../protocol/device';
 import { getKeyCode, setKeyCode } from '../protocol/keycodes';
 import { MK75_KEYS } from '../device/mk75Layout';
-import { planMacros } from '../protocol/macro';
+import { planMacros, type MacroAssignment } from '../protocol/macro';
 import { assignmentMap, macroStore } from './macroStore';
 import type { DeviceApi } from './useDevice';
 
@@ -49,17 +49,20 @@ export function withMacroCodes(
 
 /**
  * Vendor ApplySetting flag 1 order: macro pages (50 ms apart), then the key matrix; then read back.
+ * When `assignments` is passed (from KeymapTab's draft state), `macroStore` is updated only after the write succeeds.
  */
-export async function saveKeysAndMacros(api: DeviceApi, matrix: Uint8Array) {
+export async function saveKeysAndMacros(api: DeviceApi, matrix: Uint8Array, assignments?: Record<number, MacroAssignment>) {
   const { dev, snap } = api;
   if (!dev || !snap) return;
-  const { matrix: m, plan } = withMacroCodes(matrix, dev.caps.macros, snap.matrix);
+  const macroState = assignments ? { macros: macroStore.get().macros, assignments } : macroStore.get();
+  const { matrix: m, plan } = withMacroCodes(matrix, dev.caps.macros, snap.matrix, macroState);
   await dev.checkKeyMatrix?.(m);
   if (plan.pages.length) {
     await dev.writeMacroPages(plan.pages);
     rememberMacroPages(plan.pages);
   }
   await dev.writeKeyMatrix(m);
+  if (assignments) macroStore.replaceAll({ macros: macroStore.get().macros, assignments: { ...assignments } });
   const back = await dev.readKeyMatrix();
   api.setSnap({ ...snap, matrix: back });
   api.push({

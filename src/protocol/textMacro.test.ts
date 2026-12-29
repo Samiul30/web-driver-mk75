@@ -28,4 +28,13 @@ describe('text → macro', () => {
     expect(parts.every((p) => textToEvents(p).fits)).toBe(true);
     expect(parts.length).toBeGreaterThan(1);
   });
+
+  it('keeps long text in a single macro under layout-B store format (feature 05)', () => {
+    const long = 'hello@example.com '.repeat(10); // 180 chars: splits into 6 slots on CDev916KB, fits easily in 4096 B store
+    expect(splitText(long, 5, 'slots').length).toBeGreaterThan(1);
+    const r = textToEvents(long, 5, 'store');
+    expect(r.fits).toBe(true);
+    expect(r.limit).toBe(4096);
+    expect(splitText(long, 5, 'store')).toEqual([long]);
+  });
 });
